@@ -785,31 +785,57 @@ function mapOsm(el) {
   };
 }
 
+// Instantanés OpenStreetMap livrés avec l'app : affichage immédiat, même si Overpass est saturé.
+// Régénérer de temps en temps (voir README) ; ajoutez d'autres villes ici.
+// Exemple : const PLACES_SNAPSHOTS = { angers: 'data/lieux-angers.json' };  (fichier au format de réponse Overpass)
+const PLACES_SNAPSHOTS = {};
+
+function placesFromElements(elements) {
+  const seen = new Set();
+  return elements.map(mapOsm)
+    .filter((p) => p.title && Number.isFinite(p.lat) && !seen.has(norm(p.title) + p.pcat) && seen.add(norm(p.title) + p.pcat));
+}
+
 async function loadPlaces(force = false) {
-  const key = `rs:places2:${norm(state.city)}`;
+  const city = state.city;
+  const key = `rs:places2:${norm(city)}`;
   const cached = ls.get(key, null);
   if (!force && cached && Date.now() - cached.t < PLACES_CACHE_HOURS * 3600e3) {
     state.places = cached.items; state.placesStatus = 'ok'; renderPlaces(); return;
   }
-  state.placesStatus = 'loading'; renderPlaces();
+
+  // 1) Affichage immédiat : ancien cache, sinon instantané fourni avec l'app
+  let shown = false;
+  if (cached) {
+    state.places = cached.items; shown = true;
+  } else if (PLACES_SNAPSHOTS[norm(city)]) {
+    try {
+      const snap = await (await fetch(PLACES_SNAPSHOTS[norm(city)])).json();
+      state.places = placesFromElements(snap.elements || []); shown = state.places.length > 0;
+    } catch { /* pas d'instantané */ }
+  }
+  state.placesStatus = shown ? 'ok' : 'loading';
+  renderPlaces();
+
+  // 2) Mise à jour depuis OpenStreetMap (Overpass), en arrière-plan si on affiche déjà quelque chose
   try {
-    const json = await overpassFetch(overpassQuery(state.city), 25000);
+    const json = await overpassFetch(overpassQuery(city), 40000);
     let elements = json.elements || [];
     const first = elements.map(mapOsm).filter((p) => Number.isFinite(p.lat));
     if (first.length) {
       try {
-        elements = elements.concat((await overpassFetch(bigVenuesQuery(first), 15000)).elements || []);
+        elements = elements.concat((await overpassFetch(bigVenuesQuery(first), 25000)).elements || []);
       } catch { /* non bloquant */ }
     }
-    const seen = new Set();
-    state.places = elements.map(mapOsm)
-      .filter((p) => p.title && Number.isFinite(p.lat) && !seen.has(norm(p.title) + p.pcat) && seen.add(norm(p.title) + p.pcat));
+    const fresh = placesFromElements(elements);
+    if (fresh.length) ls.set(key, { t: Date.now(), items: fresh });
+    if (state.city !== city) return; // l'utilisateur a changé de ville entre-temps
+    if (fresh.length || !shown) state.places = fresh;
     state.placesStatus = 'ok';
-    ls.set(key, { t: Date.now(), items: state.places });
   } catch (err) {
-    console.error(err);
-    if (cached) { state.places = cached.items; state.placesStatus = 'ok'; toast('Hors ligne : lieux en cache'); }
-    else state.placesStatus = 'error';
+    console.warn('[Overpass]', err);
+    if (state.city !== city) return;
+    if (!shown) state.placesStatus = 'error';
   }
   renderPlaces();
 }
