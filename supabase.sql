@@ -6,7 +6,7 @@
 -- Règles RLS : lecture publique, ajout public avec contrôles de taille,
 -- AUCUNE modification ni suppression côté client (modération via le
 -- tableau de bord Supabase uniquement).
--- Adaptez si les règles de votre premier projet sont différentes.
+-- Relançable sans risque. Tables préfixées rs_ : cohabitent avec celles de GPS PMR.
 -- =====================================================================
 
 create table if not exists public.rs_items (
@@ -29,13 +29,23 @@ create table if not exists public.rs_confirmations (
 alter table public.rs_items         enable row level security;
 alter table public.rs_confirmations enable row level security;
 
+-- Droits minimaux (le projet ne les accorde pas par défaut) : lecture + ajout, rien d'autre
+grant usage on schema public to anon, authenticated;
+grant select, insert on public.rs_items to anon, authenticated;
+grant select, insert on public.rs_confirmations to anon, authenticated;
+grant usage on sequence public.rs_confirmations_id_seq to anon, authenticated;
+revoke update, delete, truncate on public.rs_items, public.rs_confirmations from anon, authenticated;
+
 -- Lecture publique
+drop policy if exists "rs_items lecture publique" on public.rs_items;
 create policy "rs_items lecture publique"
   on public.rs_items for select to anon, authenticated using (true);
+drop policy if exists "rs_confirmations lecture publique" on public.rs_confirmations;
 create policy "rs_confirmations lecture publique"
   on public.rs_confirmations for select to anon, authenticated using (true);
 
 -- Ajout public (contrôlé)
+drop policy if exists "rs_items ajout public" on public.rs_items;
 create policy "rs_items ajout public"
   on public.rs_items for insert to anon, authenticated
   with check (
@@ -43,6 +53,7 @@ create policy "rs_items ajout public"
     and jsonb_typeof(data) = 'object'
     and char_length(coalesce(data->>'title', '')) between 1 and 120
   );
+drop policy if exists "rs_confirmations ajout public" on public.rs_confirmations;
 create policy "rs_confirmations ajout public"
   on public.rs_confirmations for insert to anon, authenticated
   with check (true);

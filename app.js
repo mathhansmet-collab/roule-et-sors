@@ -29,8 +29,8 @@ const GPS_PMR_URL = 'https://mathhansmet-collab.github.io/GPS_PMR/';
 
 // Supabase (optionnel) : laisser vide = tout est stocké localement (localStorage).
 // Pour activer le partage global : exécuter supabase.sql dans votre projet, puis renseigner :
-const SUPABASE_URL = '';
-const SUPABASE_ANON_KEY = '';
+const SUPABASE_URL = 'https://mhlklrhekeewclpbmski.supabase.co'; // projet « gps-pmr » (tables rs_*)
+const SUPABASE_ANON_KEY = 'sb_publishable_oVRTmpdTyUGgLEg48Z_kVw_0mz8gjWZ'; // clé publishable : publique par conception, protégée par RLS
 
 // Nombre de confirmations « testé sur place » pour obtenir le badge communauté.
 const CONFIRMATIONS_FOR_COMMUNITY_BADGE = 1;
