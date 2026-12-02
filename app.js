@@ -15,7 +15,18 @@ const OPENAGENDA_API_KEY = 'oa_pk_LjZOfYgQNxDlbYPZUtRbrBAkSyWJTeWqRDcUGFFpBtqiQK
 // L'API OpenAgenda v2 lit les événements AGENDA PAR AGENDA : il faut l'UID de l'agenda.
 // Il apparaît dans l'URL d'export ou dans « Paramètres de l'agenda » (ex : 12345678).
 // Choisissez un agenda qui couvre votre territoire (ville, département, salle…).
-const OPENAGENDA_AGENDA_UID = '16676449'; // « Agenda de la Région des Pays de la Loire » (couvre Angers)
+// Plusieurs agendas sont lus et fusionnés (doublons supprimés). Ajoutez-en ici.
+const OPENAGENDA_AGENDA_UIDS = [
+  '16676449', // Agenda de la Région des Pays de la Loire (couvre Angers : Centre de Congrès, Grand Théâtre…)
+  '19009844', // Angers Nantes Opéra
+  '15841399', // Domaine national du château d'Angers (expos)
+  '29592741', // Le Chabada (vide pour l'instant, lu au cas où la salle publie)
+];
+const OPENAGENDA_AGENDA_UID = OPENAGENDA_AGENDA_UIDS[0];
+
+// Annuaire « Bars & salles » : OpenStreetMap via l'API Overpass (gratuite, sans clé).
+const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const PLACES_CACHE_HOURS = 24;
 
 // true  = n'afficher QUE les événements que l'organisateur a déclarés accessibles (accessibility[]=mi)
 // false = afficher tout, en signalant « Accessibilité non déclarée » quand l'organisateur n'a rien coché
@@ -307,7 +318,7 @@ function guessCategory(text) {
   return 'autre';
 }
 
-function mapOpenAgenda(e, declared = false) {
+function mapOpenAgenda(e, declared = false, agendaUid = OPENAGENDA_AGENDA_UID) {
   const loc = e.location || {};
   const now = Date.now();
   const timings = (e.timings || []).map((t) => ({ begin: new Date(t.begin), end: new Date(t.end) }));
@@ -333,12 +344,12 @@ function mapOpenAgenda(e, declared = false) {
     trustBase: 'organisateur',
     declaredMI: declared,
     seedConfirmations: 0,
-    url: e.slug ? `https://openagenda.com/agendas/${OPENAGENDA_AGENDA_UID}/events/${e.slug}` : '',
+    url: e.slug ? `https://openagenda.com/agendas/${agendaUid}/events/${e.slug}` : '',
   };
 }
 
-async function oaQuery(city, onlyMI) {
-  const url = new URL(`https://api.openagenda.com/v2/agendas/${encodeURIComponent(OPENAGENDA_AGENDA_UID)}/events`);
+async function oaQuery(agendaUid, city, onlyMI) {
+  const url = new URL(`https://api.openagenda.com/v2/agendas/${encodeURIComponent(agendaUid)}/events`);
   url.searchParams.set('key', OPENAGENDA_API_KEY);
   url.searchParams.append('relative[]', 'current');
   url.searchParams.append('relative[]', 'upcoming');
@@ -355,13 +366,21 @@ async function oaQuery(city, onlyMI) {
 async function fetchOpenAgenda(city) {
   // 1 requête filtrée « mi » pour savoir quels événements sont DÉCLARÉS accessibles,
   // 1 requête complète (sauf si OPENAGENDA_ONLY_DECLARED) pour le reste.
-  const [mi, all] = await Promise.all([
-    oaQuery(city, true),
-    OPENAGENDA_ONLY_DECLARED ? Promise.resolve([]) : oaQuery(city, false),
-  ]);
-  const miIds = new Set(mi.map((e) => e.uid));
+  // Un agenda en erreur n'empêche pas les autres de s'afficher.
+  const results = await Promise.allSettled(OPENAGENDA_AGENDA_UIDS.map(async (uid) => {
+    const [mi, all] = await Promise.all([
+      oaQuery(uid, city, true),
+      OPENAGENDA_ONLY_DECLARED ? Promise.resolve([]) : oaQuery(uid, city, false),
+    ]);
+    return { uid, mi, all };
+  }));
+  const ok = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (!ok.length) throw new Error('Aucun agenda OpenAgenda joignable');
   const byId = new Map();
-  for (const e of [...mi, ...all]) if (!byId.has(e.uid)) byId.set(e.uid, mapOpenAgenda(e, miIds.has(e.uid)));
+  for (const { uid, mi, all } of ok) {
+    const miIds = new Set(mi.map((e) => e.uid));
+    for (const e of [...mi, ...all]) if (!byId.has(e.uid)) byId.set(e.uid, mapOpenAgenda(e, miIds.has(e.uid), uid));
+  }
   return [...byId.values()];
 }
 
@@ -378,6 +397,14 @@ const state = {
   walkFavOnly: false,
   view: 'list',
   mode: 'demo', // 'demo' | 'openagenda' | 'error'
+  sub: 'agenda', // 'agenda' | 'places' (onglet Sorties)
+  places: [],
+  placesStatus: 'idle', // 'idle' | 'loading' | 'ok' | 'error'
+  pcat: 'all',
+  pAccess: false,
+  pFav: false,
+  pView: 'list',
+  placesMap: null,
   map: null,
   miniMap: null,
 };
@@ -391,8 +418,16 @@ function allWalks() {
   const user = state.userItems.filter((i) => i.kind === 'walk');
   return [...user, ...WALKS];
 }
+// Type d'une fiche : 'event' | 'walk' | 'place'
+function kindOf(item) {
+  if (item.kind) return item.kind;
+  if (item.source === 'osm' || String(item.id).startsWith('osm-')) return 'place';
+  if (item.distance !== undefined || String(item.id).startsWith('walk-')) return 'walk';
+  return 'event';
+}
 function findItem(id) {
   return state.events.find((e) => e.id === id)
+    || state.places.find((p) => p.id === id)
     || allWalks().find((w) => w.id === id)
     || state.userItems.find((i) => i.id === id)
     || reviveFav(Favs.all()[id]);
@@ -409,11 +444,15 @@ const TRI = {
 };
 function triBadge(v) { const t = TRI[v] || TRI.averifier; return `<span class="badge ${t.cls}"><span aria-hidden="true">${t.ico}</span> ${t.txt}</span>`; }
 
-function trustBadge(item) {
-  return trustOf(item) === 'communaute'
-    ? `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`
-    : `<span class="badge info"><span aria-hidden="true">📝</span> Déclaré par l'organisateur</span>`;
+function trustBadge(item, { inSheet = false } = {}) {
+  if (trustOf(item) === 'communaute') return `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`;
+  // Rien de déclaré (événement OpenAgenda sans critère, lieu OSM) : pas de badge « organisateur » trompeur
+  if ((item.source === 'openagenda' && !item.declaredMI) || item.source === 'osm') {
+    return inSheet ? `<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>` : '';
+  }
+  return `<span class="badge info"><span aria-hidden="true">📝</span> Déclaré par l'organisateur</span>`;
 }
+const li = (html) => (html ? `<li>${html}</li>` : '');
 
 // Pour OpenAgenda : l'organisateur a-t-il coché « accessible handicap moteur » ?
 function miBadge(e) {
@@ -444,7 +483,7 @@ function filteredEvents() {
   const now = new Date();
   const [wkStart, wkEnd] = weekendRange(now);
   let list = state.filters.has('favorites')
-    ? Object.values(Favs.all()).filter((f) => f.kind !== 'walk').map(reviveFav)
+    ? Object.values(Favs.all()).filter((f) => kindOf(f) === 'event').map(reviveFav)
     : state.events;
 
   list = list.filter((e) => !e.end || e.end >= now);
@@ -473,7 +512,7 @@ function eventCard(e) {
       <h2 class="card-title">${esc(e.title)}</h2>
       <p class="card-meta">📍 ${esc(e.venue || e.city)} · ${esc(fmtTime.format(e.start))}</p>
       <ul class="badges" aria-label="Accessibilité">
-        <li>${trustBadge(e)}</li>
+        ${li(trustBadge(e))}
         ${miBadge(e)}
         <li><span class="badge ${TRI[e.pmr?.stage]?.cls || 'warn'}">👁 Scène : ${esc((TRI[e.pmr?.stage] || TRI.averifier).txt)}</span></li>
         <li><span class="badge ${TRI[e.pmr?.toilets]?.cls || 'warn'}">🚻 WC PMR : ${esc((TRI[e.pmr?.toilets] || TRI.averifier).txt)}</span></li>
@@ -544,6 +583,8 @@ async function setCity(city) {
   if (!city) return;
   state.city = city.charAt(0).toUpperCase() + city.slice(1);
   ls.set('rs:city', state.city);
+  state.places = []; state.placesStatus = 'idle';
+  if (state.sub === 'places') loadPlaces();
   await loadEvents();
   if (!$('#panel-sorties').hidden) $('#events-count').focus?.();
 }
@@ -652,6 +693,210 @@ function setView(v) {
 }
 
 /* ---------------------------------------------------------------------
+   10 bis. BARS & SALLES (OpenStreetMap / Overpass)
+   L'accessibilité vient des tags OSM : wheelchair=yes|limited|no, toilets:wheelchair=yes|no.
+   Tout le monde peut corriger ces infos sur openstreetmap.org (lien dans chaque fiche).
+   --------------------------------------------------------------------- */
+const PCATS = {
+  bar: { label: 'Bars & clubs', emoji: '🍻', g: ['#ff9f1c', '#ff4fa0'] },
+  salle: { label: 'Salles & concerts', emoji: '🎸', g: ['#5b2bff', '#ff4fa0'] },
+  expo: { label: 'Expos & musées', emoji: '🖼️', g: ['#2b9348', '#00b4d8'] },
+  scene: { label: 'Théâtres & cinés', emoji: '🎭', g: ['#6a040f', '#e85d04'] },
+};
+const OSM_CAT = {
+  bar: 'bar', pub: 'bar', biergarten: 'bar', nightclub: 'bar',
+  music_venue: 'salle', events_venue: 'salle', concert_hall: 'salle', arts_centre: 'salle', exhibition_centre: 'salle',
+  theatre: 'scene', cinema: 'scene',
+  museum: 'expo', gallery: 'expo',
+};
+const WHEEL = {
+  yes: { cls: 'ok', txt: 'Accès fauteuil', ico: '♿', rank: 0 },
+  limited: { cls: 'warn', txt: 'Accès partiel', ico: '⚠️', rank: 1 },
+  no: { cls: 'no', txt: 'Non accessible', ico: '❌', rank: 3 },
+  unknown: { cls: 'info', txt: 'Accès non renseigné', ico: '❓', rank: 2 },
+};
+const wheelOf = (p) => WHEEL[p.wheelchair] || WHEEL.unknown;
+
+function overpassQuery(city) {
+  const c = city.replace(/["\\]/g, '');
+  return `[out:json][timeout:25];
+area["name"="${c}"]["boundary"="administrative"]["admin_level"="8"]->.a;
+(
+  nwr["amenity"~"^(bar|pub|biergarten|nightclub|music_venue|events_venue|concert_hall|arts_centre|exhibition_centre|theatre|cinema)$"]["name"](area.a);
+  nwr["tourism"~"^(museum|gallery)$"]["name"](area.a);
+);
+out center tags;`;
+}
+
+function mapOsm(el) {
+  const t = el.tags || {};
+  const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
+  const kindTag = t.amenity || t.tourism;
+  const street = [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' ');
+  return {
+    id: `osm-${el.type}-${el.id}`, kind: 'place', source: 'osm',
+    osmType: el.type, osmId: el.id, osmKind: kindTag,
+    pcat: OSM_CAT[kindTag] || 'salle',
+    title: t.name, lat, lon,
+    address: street, city: t['addr:city'] || state.city,
+    wheelchair: ['yes', 'limited', 'no'].includes(t.wheelchair) ? t.wheelchair : 'unknown',
+    wc: t['toilets:wheelchair'] === 'yes' ? 'oui' : t['toilets:wheelchair'] === 'no' ? 'non' : 'averifier',
+    wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
+    hours: t.opening_hours || '',
+    website: safeUrl(t.website || t['contact:website'] || ''),
+    seedConfirmations: 0,
+  };
+}
+
+async function loadPlaces(force = false) {
+  const key = `rs:places:${norm(state.city)}`;
+  const cached = ls.get(key, null);
+  if (!force && cached && Date.now() - cached.t < PLACES_CACHE_HOURS * 3600e3) {
+    state.places = cached.items; state.placesStatus = 'ok'; renderPlaces(); return;
+  }
+  state.placesStatus = 'loading'; renderPlaces();
+  try {
+    const res = await fetch(OVERPASS_URL, { method: 'POST', body: new URLSearchParams({ data: overpassQuery(state.city) }) });
+    if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
+    const json = await res.json();
+    const seen = new Set();
+    state.places = (json.elements || []).map(mapOsm)
+      .filter((p) => p.title && Number.isFinite(p.lat) && !seen.has(norm(p.title) + p.pcat) && seen.add(norm(p.title) + p.pcat));
+    state.placesStatus = 'ok';
+    ls.set(key, { t: Date.now(), items: state.places });
+  } catch (err) {
+    console.error(err);
+    if (cached) { state.places = cached.items; state.placesStatus = 'ok'; toast('Hors ligne : lieux en cache'); }
+    else state.placesStatus = 'error';
+  }
+  renderPlaces();
+}
+
+function filteredPlaces() {
+  let list = state.pFav ? Object.values(Favs.all()).filter((f) => kindOf(f) === 'place') : state.places;
+  if (state.pcat !== 'all') list = list.filter((p) => p.pcat === state.pcat);
+  if (state.pAccess) list = list.filter((p) => p.wheelchair === 'yes' || p.wheelchair === 'limited' || trustOf(p) === 'communaute');
+  return [...list].sort((a, b) =>
+    (trustOf(b) === 'communaute') - (trustOf(a) === 'communaute')
+    || wheelOf(a).rank - wheelOf(b).rank
+    || a.title.localeCompare(b.title, 'fr'));
+}
+
+function placeCard(p) {
+  const c = PCATS[p.pcat] || PCATS.salle;
+  const w = wheelOf(p);
+  return `
+  <a class="card card-place" href="#place/${encodeURIComponent(p.id)}">
+    <div class="place-ico" style="--g1:${c.g[0]};--g2:${c.g[1]}" aria-hidden="true">${c.emoji}</div>
+    <div class="card-body">
+      <p class="card-cat">${esc(c.label)}${Favs.has(p.id) ? ' · ⭐' : ''}</p>
+      <h2 class="card-title">${esc(p.title)}</h2>
+      ${p.address ? `<p class="card-meta">📍 ${esc(p.address)}</p>` : ''}
+      <ul class="badges" aria-label="Accessibilité">
+        <li><span class="badge ${w.cls}"><span aria-hidden="true">${w.ico}</span> ${w.txt}</span></li>
+        ${p.wc === 'oui' ? '<li><span class="badge ok">🚻 WC PMR</span></li>' : ''}
+        ${li(trustBadge(p))}
+      </ul>
+    </div>
+  </a>`;
+}
+
+function renderPlaces() {
+  const box = $('#places-list');
+  if (!box) return;
+  if (state.placesStatus === 'loading' && !state.places.length) {
+    box.innerHTML = '<div class="skeleton short"></div><div class="skeleton short"></div><div class="skeleton short"></div>';
+    $('#places-count').textContent = 'Chargement des lieux…';
+    return;
+  }
+  if (state.placesStatus === 'error' && !state.pFav) {
+    box.innerHTML = `<div class="empty"><b aria-hidden="true">📡</b>Impossible de charger les lieux (OpenStreetMap).<br><button type="button" class="btn btn-ghost" id="places-retry">Réessayer</button></div>`;
+    $('#places-count').textContent = '';
+    $('#places-retry')?.addEventListener('click', () => loadPlaces(true));
+    return;
+  }
+  const list = filteredPlaces();
+  const shown = list.slice(0, 150);
+  box.innerHTML = list.length
+    ? shown.map(placeCard).join('')
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.</div>`;
+  const acc = list.filter((p) => p.wheelchair === 'yes').length;
+  $('#places-count').textContent = `${list.length} lieu${list.length > 1 ? 'x' : ''} · ${acc} déclaré${acc > 1 ? 's' : ''} accessible${acc > 1 ? 's' : ''} en fauteuil${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
+  if (state.pView === 'map') renderPlacesMap(list);
+}
+
+let placesLayer;
+function renderPlacesMap(list = filteredPlaces()) {
+  if (typeof L === 'undefined') return;
+  if (!state.placesMap) {
+    state.placesMap = L.map('places-map').setView([47.4712, -0.5518], 14);
+    tileLayer().addTo(state.placesMap);
+  }
+  placesLayer?.remove();
+  placesLayer = L.layerGroup().addTo(state.placesMap);
+  const pts = [];
+  for (const p of list.slice(0, 400)) {
+    const w = wheelOf(p), c = PCATS[p.pcat] || PCATS.salle;
+    L.marker([p.lat, p.lon], { icon: pinIcon(c.emoji, `w-${p.wheelchair}`), title: `${p.title} — ${w.txt}`, alt: p.title })
+      .bindPopup(`<strong>${esc(p.title)}</strong><br>${w.ico} ${w.txt}<br><a href="#place/${encodeURIComponent(p.id)}">Voir la fiche</a>`)
+      .addTo(placesLayer);
+    pts.push([p.lat, p.lon]);
+  }
+  setTimeout(() => { state.placesMap.invalidateSize(); if (pts.length) state.placesMap.fitBounds(pts, { padding: [30, 30], maxZoom: 16 }); }, 50);
+}
+
+function setPlacesView(v) {
+  state.pView = v;
+  $('#pview-list').setAttribute('aria-pressed', String(v === 'list'));
+  $('#pview-map').setAttribute('aria-pressed', String(v === 'map'));
+  $('#places-list').hidden = v !== 'list';
+  $('#places-map').hidden = v !== 'map';
+  if (v === 'map') renderPlacesMap();
+}
+
+function setSub(sub) {
+  state.sub = sub;
+  $('#sub-agenda').setAttribute('aria-pressed', String(sub === 'agenda'));
+  $('#sub-places').setAttribute('aria-pressed', String(sub === 'places'));
+  $('#agenda-view').hidden = sub !== 'agenda';
+  $('#places-view').hidden = sub !== 'places';
+  if (sub === 'places' && state.placesStatus === 'idle') loadPlaces();
+  if (sub === 'places' && state.pView === 'map') renderPlacesMap();
+}
+
+function placeSheet(p) {
+  const c = PCATS[p.pcat] || PCATS.salle;
+  const w = wheelOf(p);
+  const wheelTri = p.wheelchair === 'yes' ? 'oui' : p.wheelchair === 'no' ? 'non' : 'averifier';
+  const osmEdit = p.osmType ? `https://www.openstreetmap.org/edit?${p.osmType}=${p.osmId}` : '';
+  return `
+  <div class="sheet-hero" style="--g1:${c.g[0]};--g2:${c.g[1]}"><span aria-hidden="true">${c.emoji}</span></div>
+  <div class="sheet-body">
+    <p class="kicker">${c.emoji} ${esc(c.label)}</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(p.title)}</h2>
+    ${p.address ? `<p class="sheet-meta">📍 ${esc(p.address)}, ${esc(p.city)}</p>` : ''}
+    ${p.hours ? `<p class="sheet-meta">🕒 ${esc(p.hours)}</p>` : ''}
+    <ul class="badges">${li(trustBadge(p))}</ul>
+
+    ${actionsHtml(p, p.lat, p.lon, p.title)}
+
+    <section class="sheet-section" aria-labelledby="place-h">
+      <h3 id="place-h">♿ Fiche Vérité PMR</h3>
+      <dl class="truth">
+        <div class="truth-row"><dt>♿ Entrée en fauteuil</dt><dd>${wheelTri === 'averifier' && p.wheelchair === 'limited' ? `<span class="badge warn">⚠️ Partielle</span>` : triBadge(wheelTri)}</dd></div>
+        <div class="truth-row"><dt>🚻 Toilettes PMR</dt><dd>${triBadge(p.wc)}</dd></div>
+        <div class="truth-row"><dt>🏅 Niveau de confiance</dt><dd>${trustBadge(p, { inSheet: true })}</dd></div>
+      </dl>
+      ${p.wheelNote ? `<p class="help">📝 ${esc(p.wheelNote)}</p>` : ''}
+      ${confirmHtml(p)}
+      <p class="help">Source : OpenStreetMap (${esc(w.txt.toLowerCase())}). Une info fausse ?
+        ${osmEdit ? `<a href="${esc(osmEdit)}" target="_blank" rel="noopener">Corrigez-la sur OpenStreetMap<span class="sr-only"> (nouvel onglet)</span></a> : elle profitera aussi à GPS PMR.` : ''}</p>
+      ${p.website ? `<p><a class="btn btn-ghost btn-block" href="${esc(p.website)}" target="_blank" rel="noopener">🌐 Site du lieu<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
+    </section>
+  </div>`;
+}
+
+/* ---------------------------------------------------------------------
    11. FICHES (dialog)
    --------------------------------------------------------------------- */
 function actionsHtml(item, lat, lon, label) {
@@ -696,7 +941,7 @@ function eventSheet(e) {
     <p class="sheet-meta">🗓 ${esc(dateTxt)}</p>
     <p class="sheet-meta">📍 ${esc([e.venue, e.address, e.city].filter(Boolean).join(', '))}</p>
     ${e.price ? `<p class="sheet-meta">💶 ${esc(e.price)}</p>` : ''}
-    <ul class="badges"><li>${trustBadge(e)}</li></ul>
+    <ul class="badges">${li(trustBadge(e))}</ul>
     ${e.source === 'demo' ? '<p class="demo-flag">🧪 Fiche de démonstration : ces informations sont fictives.</p>' : ''}
 
     ${actionsHtml(e, e.lat, e.lon, e.venue || e.title)}
@@ -708,7 +953,7 @@ function eventSheet(e) {
         <div class="truth-row"><dt>👁 Visibilité scène / plateforme PMR</dt><dd>${triBadge(e.pmr?.stage)}</dd></div>
         <div class="truth-row"><dt>🚻 Toilettes PMR ouvertes en soirée</dt><dd>${triBadge(e.pmr?.toilets)}</dd></div>
         <div class="truth-row"><dt>🎟 Tarif &amp; accompagnant</dt><dd>${companionBadge(e.pmr?.companionFree)}</dd></div>
-        <div class="truth-row"><dt>🏅 Niveau de confiance</dt><dd>${trustBadge(e)}</dd></div>
+        <div class="truth-row"><dt>🏅 Niveau de confiance</dt><dd>${trustBadge(e, { inSheet: true })}</dd></div>
       </dl>
       ${ticket ? `<p><a class="btn btn-ghost btn-block" href="${esc(ticket)}" target="_blank" rel="noopener">🎟 Billetterie PMR<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
       ${confirmHtml(e)}
@@ -762,8 +1007,9 @@ let lastFocus = null;
 function openSheet(item) {
   if (!item) { toast('Fiche introuvable'); return; }
   currentItem = item;
-  const isWalk = item.kind === 'walk' || item.id.startsWith('walk-') || item.distance !== undefined;
-  $('#sheet-content').innerHTML = isWalk ? walkSheet(item) : eventSheet(item);
+  const k = kindOf(item);
+  const isWalk = k === 'walk';
+  $('#sheet-content').innerHTML = k === 'walk' ? walkSheet(item) : k === 'place' ? placeSheet(item) : eventSheet(item);
   const dlg = $('#sheet');
   if (!dlg.open) { lastFocus = document.activeElement; dlg.showModal(); }
   $('#sheet-title').focus();
@@ -791,16 +1037,16 @@ async function onSheetAction(act) {
   if (act === 'close') return closeSheet();
 
   if (act === 'fav') {
-    const on = Favs.toggle({ ...item, kind: item.kind || (item.distance !== undefined ? 'walk' : 'event') });
+    const on = Favs.toggle({ ...item, kind: kindOf(item) });
     toast(on ? '⭐ Ajouté aux favoris' : 'Retiré des favoris');
     const b = $('[data-act="fav"]');
     b.setAttribute('aria-pressed', String(on));
     b.textContent = `⭐ ${on ? 'Favori' : 'Favoris'}`;
-    renderEvents(); renderWalks();
+    renderEvents(); renderWalks(); renderPlaces();
   }
 
   if (act === 'share') {
-    const type = item.distance !== undefined ? 'walk' : 'event';
+    const type = kindOf(item);
     const url = `${location.origin}${location.pathname}#${type}/${encodeURIComponent(item.id)}`;
     const text = `♿ ${item.title} — fiche accessibilité sur Roule & Sors`;
     try {
@@ -818,7 +1064,7 @@ async function onSheetAction(act) {
       state.confirmations = await Store.confirmations();
       toast('✅ Merci ! Confirmation enregistrée');
       openSheet(item); // rafraîchit la fiche
-      renderEvents(); renderWalks(); renderVerify();
+      renderEvents(); renderWalks(); renderPlaces(); renderVerify();
     } catch (err) {
       console.error(err);
       toast('Échec de l\'enregistrement, réessayez');
@@ -844,12 +1090,12 @@ function setKind(kind) {
 
 function renderVerify() {
   const q = norm($('#verify-search')?.value);
-  const items = [...state.events.map((e) => ({ ...e, _t: 'event' })), ...allWalks().map((w) => ({ ...w, _t: 'walk' }))]
+  const items = [...state.events.map((e) => ({ ...e, _t: 'event' })), ...allWalks().map((w) => ({ ...w, _t: 'walk' })), ...state.places.map((p) => ({ ...p, _t: 'place' }))]
     .filter((i) => !q || norm(`${i.title} ${i.venue || ''} ${i.city || ''}`).includes(q));
   $('#verify-list').innerHTML = items.length
     ? items.map((i) => `
       <li><a href="#${i._t}/${encodeURIComponent(i.id)}">
-        <span>${i._t === 'walk' ? '🌲' : (CATS[i.category] || CATS.autre).emoji} <strong>${esc(i.title)}</strong>
+        <span>${i._t === 'walk' ? '🌲' : i._t === 'place' ? (PCATS[i.pcat] || PCATS.salle).emoji : (CATS[i.category] || CATS.autre).emoji} <strong>${esc(i.title)}</strong>
           <small>${esc(i.venue || i.city || '')} · ${confirmCount(i)} confirmation${confirmCount(i) > 1 ? 's' : ''}</small></span>
         <span aria-hidden="true">${Store.hasVoted(i.id) ? '✔' : '›'}</span>
       </a></li>`).join('')
@@ -963,6 +1209,7 @@ function route() {
   // Une fiche s'ouvre par-dessus l'onglet courant (on reste sur « Proposer » si on vérifie une fiche)
   if (kind === 'event' && id) { if (currentTab !== 'proposer') showTab('sorties'); openSheet(findItem(id)); return; }
   if (kind === 'walk' && id) { if (currentTab !== 'proposer') showTab('balades'); openSheet(findItem(id)); return; }
+  if (kind === 'place' && id) { if (currentTab !== 'proposer') { showTab('sorties'); setSub('places'); } openSheet(findItem(id)); return; }
   closeSheet();
   if (TABS.includes(kind)) showTab(kind);
 }
@@ -1012,6 +1259,19 @@ function bind() {
   $('#city-form').addEventListener('submit', (e) => { e.preventDefault(); setCity($('#city-input').value); });
   $('#geo-btn').addEventListener('click', geolocateCity);
 
+  // Sous-onglets Agenda / Bars & salles
+  $('#sub-agenda').addEventListener('click', () => setSub('agenda'));
+  $('#sub-places').addEventListener('click', () => setSub('places'));
+  $$('.chip[data-pcat]').forEach((chip) => chip.addEventListener('click', () => {
+    state.pcat = chip.dataset.pcat;
+    $$('.chip[data-pcat]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+    renderPlaces();
+  }));
+  $('#p-access').addEventListener('click', (e) => { state.pAccess = !state.pAccess; e.currentTarget.setAttribute('aria-pressed', String(state.pAccess)); renderPlaces(); });
+  $('#p-fav').addEventListener('click', (e) => { state.pFav = !state.pFav; e.currentTarget.setAttribute('aria-pressed', String(state.pFav)); renderPlaces(); });
+  $('#pview-list').addEventListener('click', () => setPlacesView('list'));
+  $('#pview-map').addEventListener('click', () => setPlacesView('map'));
+
   // Filtres sorties
   $$('.chip[data-filter]').forEach((chip) => chip.addEventListener('click', () => {
     const f = chip.dataset.filter;
@@ -1037,7 +1297,7 @@ function bind() {
   dlg.addEventListener('click', (e) => { if (e.target === dlg) closeSheet(); }); // clic sur le fond
   dlg.addEventListener('close', () => {
     state.miniMap?.remove(); state.miniMap = null;
-    if (/^#(event|walk)\//.test(location.hash)) history.replaceState(null, '', `#${currentTab}`);
+    if (/^#(event|walk|place)\//.test(location.hash)) history.replaceState(null, '', `#${currentTab}`);
     lastFocus?.focus?.();
   });
   $('#sheet-content').addEventListener('click', (e) => {

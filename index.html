@@ -15,7 +15,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -54,6 +54,12 @@
         </button>
       </form>
 
+      <div class="segmented" role="group" aria-label="Que cherchez-vous ?">
+        <button type="button" id="sub-agenda" aria-pressed="true">🎉 Agenda</button>
+        <button type="button" id="sub-places" aria-pressed="false">🍻 Bars &amp; salles</button>
+      </div>
+
+      <div id="agenda-view">
       <div id="source-banner" class="banner" role="note"></div>
 
       <div class="chips" role="group" aria-label="Filtres rapides">
@@ -66,6 +72,35 @@
 
       <p id="events-count" class="count" aria-live="polite"></p>
       <div id="events-list" class="grid" aria-busy="false"></div>
+      </div>
+
+      <!-- Annuaire Bars & salles (OpenStreetMap) -->
+      <div id="places-view" hidden>
+        <div class="banner" role="note">
+          <span aria-hidden="true">🗺️</span>
+          <span>Bars, salles de concert, expos et théâtres d'après <strong>OpenStreetMap</strong>. L'accès fauteuil vient des contributeurs OSM : confirmez-le sur place avec ✅.</span>
+        </div>
+        <div class="chips" role="group" aria-label="Type de lieu">
+          <button type="button" class="chip" data-pcat="all" aria-pressed="true">Tous</button>
+          <button type="button" class="chip" data-pcat="bar" aria-pressed="false">🍻 Bars &amp; clubs</button>
+          <button type="button" class="chip" data-pcat="salle" aria-pressed="false">🎸 Salles &amp; concerts</button>
+          <button type="button" class="chip" data-pcat="expo" aria-pressed="false">🖼️ Expos &amp; musées</button>
+          <button type="button" class="chip" data-pcat="scene" aria-pressed="false">🎭 Théâtres &amp; cinés</button>
+        </div>
+        <div class="toolbar">
+          <div class="segmented view-toggle" role="group" aria-label="Affichage des lieux">
+            <button type="button" id="pview-list" aria-pressed="true">☰ Liste</button>
+            <button type="button" id="pview-map" aria-pressed="false">🗺️ Carte</button>
+          </div>
+          <div class="chips">
+            <button type="button" class="chip" id="p-access" aria-pressed="false">♿ Accessibles</button>
+            <button type="button" class="chip" id="p-fav" aria-pressed="false">⭐ Favoris</button>
+          </div>
+        </div>
+        <p id="places-count" class="count" aria-live="polite"></p>
+        <div id="places-list" class="grid"></div>
+        <div id="places-map" class="map" hidden role="region" aria-label="Carte des bars et salles"></div>
+      </div>
     </section>
 
     <!-- ============ ONGLET 2 : BALADES ============ -->
@@ -286,6 +321,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=5" type="module"></script>
+  <script src="app.js?v=6" type="module"></script>
 </body>
 </html>

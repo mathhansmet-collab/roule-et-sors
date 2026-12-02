@@ -420,3 +420,17 @@ main { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* ---------- Bars & salles ---------- */
+.card-place { flex-direction: row; align-items: stretch; }
+.place-ico {
+  flex: 0 0 76px; display: grid; place-items: center; font-size: 2rem;
+  background: linear-gradient(160deg, var(--g1), var(--g2));
+}
+.card-place .card-body { padding: 12px 14px; }
+.card-place .card-title { font-size: 1.05rem; }
+.skeleton.short { height: 110px; }
+.toolbar .chips { padding: 0; }
+.pin.w-yes { box-shadow: 0 0 0 4px #2ecc71, 0 3px 10px rgba(0,0,0,.4); }
+.pin.w-limited { box-shadow: 0 0 0 4px #ffb703, 0 3px 10px rgba(0,0,0,.4); }
+.pin.w-no { box-shadow: 0 0 0 4px #e63946, 0 3px 10px rgba(0,0,0,.4); opacity: .8; }
