@@ -1,0 +1,26 @@
+{
+  "name": "Roule & Sors — Sorties accessibles en fauteuil",
+  "short_name": "Roule & Sors",
+  "description": "Concerts, soirées, festivals, expos et balades accessibles en fauteuil roulant, vérifiés par la communauté.",
+  "lang": "fr",
+  "dir": "ltr",
+  "id": "./",
+  "start_url": "./#sorties",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0b10",
+  "theme_color": "#0b0b10",
+  "categories": ["entertainment", "travel", "lifestyle"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Sorties", "url": "./#sorties" },
+    { "name": "Balades", "url": "./#balades" },
+    { "name": "Proposer une fiche", "url": "./#proposer" }
+  ]
+}

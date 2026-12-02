@@ -1,0 +1,1088 @@
+/* =====================================================================
+   Roule & Sors — app.js
+   Guide des sorties et balades accessibles en fauteuil roulant.
+   Vanilla JS (module ES), aucune étape de build : prêt pour GitHub Pages.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   1. CONFIGURATION — à modifier ici
+   --------------------------------------------------------------------- */
+
+// Clé API OpenAgenda (gratuite) : openagenda.com → votre profil → « Paramètres » → « Clé API ».
+// Laisser vide = MODE DÉMO (6 événements fictifs autour d'Angers).
+const OPENAGENDA_API_KEY = '';
+
+// L'API OpenAgenda v2 lit les événements AGENDA PAR AGENDA : il faut l'UID de l'agenda.
+// Il apparaît dans l'URL d'export ou dans « Paramètres de l'agenda » (ex : 12345678).
+// Choisissez un agenda qui couvre votre territoire (ville, département, salle…).
+const OPENAGENDA_AGENDA_UID = '';
+
+const DEFAULT_CITY = 'Angers';
+
+// Votre application « GPS PMR — France ».
+const GPS_PMR_URL = 'https://mathhansmet-collab.github.io/GPS_PMR/';
+
+// Supabase (optionnel) : laisser vide = tout est stocké localement (localStorage).
+// Pour activer le partage global : exécuter supabase.sql dans votre projet, puis renseigner :
+const SUPABASE_URL = '';
+const SUPABASE_ANON_KEY = '';
+
+// Nombre de confirmations « testé sur place » pour obtenir le badge communauté.
+const CONFIRMATIONS_FOR_COMMUNITY_BADGE = 1;
+
+/* ---------------------------------------------------------------------
+   2. PASSERELLE GPS PMR
+   ---------------------------------------------------------------------
+   Lien ouvert : GPS_PMR_URL?dest=LAT,LON&label=NOM_DU_LIEU
+
+   ► Côté GPS PMR (app web MapLibre/Valhalla), au chargement de la page :
+
+     const p = new URLSearchParams(location.search);
+     const dest = p.get('dest');                         // "47.4712,-0.5518"
+     if (dest) {
+       const [lat, lon] = dest.split(',').map(Number);
+       if (Number.isFinite(lat) && Number.isFinite(lon)
+           && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+         const label = (p.get('label') || 'Destination').slice(0, 120); // afficher en textContent, jamais innerHTML
+         map.once('load', () => {
+           map.flyTo({ center: [lon, lat], zoom: 16 });     // ⚠ MapLibre = [lon, lat]
+           setDestination({ lat, lon, label });             // votre fonction existante → calcul d'itinéraire Valhalla
+         });
+         history.replaceState(null, '', location.pathname); // évite de relancer au rechargement
+       }
+     }
+
+   ► Version Capacitor (appli installée) : un lien https ouvre le navigateur, pas l'appli,
+     sauf si vous configurez les Universal Links (iOS) / App Links (Android). Dans ce cas :
+       import { App } from '@capacitor/app';
+       App.addListener('appUrlOpen', ({ url }) => { const p = new URL(url).searchParams; ...même code... });
+   --------------------------------------------------------------------- */
+function gpsUrl(lat, lon, label) {
+  const sep = GPS_PMR_URL.includes('?') ? '&' : '?';
+  return `${GPS_PMR_URL}${sep}dest=${(+lat).toFixed(6)},${(+lon).toFixed(6)}&label=${encodeURIComponent(label)}`;
+}
+
+/* ---------------------------------------------------------------------
+   3. OUTILS
+   --------------------------------------------------------------------- */
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ''; } catch { return ''; } };
+const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+const ls = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* quota / navigation privée */ } },
+};
+
+const fmtDay = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const fmtFull = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
+function at(base, addDays, h, m = 0) { const d = new Date(base); d.setDate(d.getDate() + addDays); d.setHours(h, m, 0, 0); return d; }
+const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+function weekendRange(now = new Date()) {
+  const day = now.getDay(); // 0 = dimanche
+  const fri = new Date(now);
+  if (day === 5 || day === 6 || day === 0) fri.setDate(now.getDate() - ((day + 2) % 7));
+  else fri.setDate(now.getDate() + (5 - day));
+  fri.setHours(18, 0, 0, 0);
+  const sun = new Date(fri); sun.setDate(fri.getDate() + 2); sun.setHours(23, 59, 59, 999);
+  return [fri, sun];
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+function uuid() {
+  return crypto.randomUUID ? crypto.randomUUID()
+    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+}
+const DEVICE_ID = ls.get('rs:device', null) || (() => { const id = uuid(); ls.set('rs:device', id); return id; })();
+
+const CATS = {
+  concert: { label: 'Concert', emoji: '🎸', g: ['#5b2bff', '#ff4fa0'] },
+  soiree: { label: 'Soirée', emoji: '🪩', g: ['#ff4fa0', '#ff9f1c'] },
+  festival: { label: 'Festival', emoji: '🎪', g: ['#00b4d8', '#7b2ff7'] },
+  expo: { label: 'Expo', emoji: '🖼️', g: ['#2b9348', '#00b4d8'] },
+  sport: { label: 'Sport', emoji: '⚽', g: ['#003049', '#d62828'] },
+  spectacle: { label: 'Spectacle', emoji: '🎭', g: ['#6a040f', '#e85d04'] },
+  autre: { label: 'Sortie', emoji: '✨', g: ['#3a0ca3', '#4cc9f0'] },
+};
+
+const LEVELS = {
+  manuel: { label: 'Fauteuil manuel seul', short: '♿ Manuel OK', rank: 1 },
+  assist: { label: 'Fauteuil + 3e roue / assistance', short: '🦾 3e roue / assistance', rank: 2 },
+  elec: { label: 'Électrique / tout-terrain', short: '⚡ Électrique / TT', rank: 3 },
+};
+
+/* ---------------------------------------------------------------------
+   4. DONNÉES DE DÉMONSTRATION
+   Les infos d'accessibilité ci-dessous sont FICTIVES (pour tester l'app).
+   Coordonnées approximatives.
+   --------------------------------------------------------------------- */
+function demoEvents() {
+  const now = new Date();
+  const toSat = (6 - now.getDay() + 7) % 7; // samedi qui vient (0 si on est samedi)
+  return [
+    {
+      id: 'demo-chabada', category: 'concert', title: 'Électro Live — Soirée club',
+      start: at(now, 0, 20, 30), end: at(now, 0, 23, 59),
+      venue: 'Le Chabada', address: '56 boulevard du Doyenné', city: 'Angers', lat: 47.4834, lon: -0.5305,
+      price: '15 € — accompagnant gratuit', ticketUrl: '',
+      pmr: { stage: 'oui', toilets: 'oui', companionFree: true },
+      description: 'Live électro et DJ sets jusqu\'à minuit. Plateforme surélevée côté régie.',
+      seedConfirmations: 2,
+    },
+    {
+      id: 'demo-sco', category: 'sport', title: 'Match de football — Ligue 1',
+      start: at(now, toSat, 20, 0), end: at(now, toSat, 22, 0),
+      venue: 'Stade Raymond-Kopa', address: 'Boulevard Pierre de Coubertin', city: 'Angers', lat: 47.4606, lon: -0.5309,
+      price: 'Tarif PMR sur demande', ticketUrl: '',
+      pmr: { stage: 'oui', toilets: 'oui', companionFree: true },
+      description: 'Espace PMR en tribune avec places accompagnant. Réservation conseillée auprès du club.',
+      seedConfirmations: 0,
+    },
+    {
+      id: 'demo-festival', category: 'festival', title: 'Festival Hiver Électrique',
+      start: at(now, toSat, 18, 0), end: at(now, toSat + 1, 2, 0),
+      venue: 'Parc des Expositions', address: 'Route de Paris', city: 'Angers', lat: 47.5047, lon: -0.4910,
+      price: '29 €', ticketUrl: '',
+      pmr: { stage: 'averifier', toilets: 'oui', companionFree: false },
+      description: 'Trois scènes en intérieur. Sols en béton lisse annoncés par l\'organisateur.',
+      seedConfirmations: 0,
+    },
+    {
+      id: 'demo-expo', category: 'expo', title: 'Exposition « Lumières d\'Anjou »',
+      start: at(now, 0, 10, 0), end: at(now, 30, 18, 0),
+      venue: 'Musée des Beaux-Arts', address: '14 rue du Musée', city: 'Angers', lat: 47.4695, lon: -0.5508,
+      price: '6 € — gratuit accompagnant', ticketUrl: '',
+      pmr: { stage: 'oui', toilets: 'oui', companionFree: true },
+      description: 'Parcours de plain-pied avec ascenseur entre les niveaux. Bancs dans chaque salle.',
+      seedConfirmations: 3,
+    },
+    {
+      id: 'demo-bar', category: 'soiree', title: 'Bar concert — Folk & Blues',
+      start: at(now, toSat, 21, 30), end: at(now, toSat, 23, 59),
+      venue: 'Bar du Ralliement (fictif)', address: 'Centre-ville', city: 'Angers', lat: 47.4716, lon: -0.5520,
+      price: 'Entrée libre', ticketUrl: '',
+      pmr: { stage: 'non', toilets: 'non', companionFree: true },
+      description: 'Petite salle en rez-de-chaussée, mais une marche à l\'entrée et toilettes à l\'étage.',
+      seedConfirmations: 1,
+    },
+    {
+      id: 'demo-quai', category: 'spectacle', title: 'Théâtre — Création contemporaine',
+      start: at(now, 5, 20, 0), end: at(now, 5, 22, 0),
+      venue: 'Le Quai', address: 'Cale de la Savatte', city: 'Angers', lat: 47.4745, lon: -0.5578,
+      price: '18 €', ticketUrl: '',
+      pmr: { stage: 'oui', toilets: 'averifier', companionFree: false },
+      description: 'Places PMR en bas de gradin. Signaler votre venue à la billetterie.',
+      seedConfirmations: 0,
+    },
+  ].map((e) => ({ ...e, source: 'demo', trustBase: 'organisateur' }));
+}
+
+const WALKS = [
+  {
+    id: 'walk-maine', title: 'Bords de Maine — promenade Jean-Turc',
+    city: 'Angers', lat: 47.4762, lon: -0.5590, emoji: '🌊', g: ['#0077b6', '#00b4d8'],
+    distance: 3.2, slope: 3, surface: 'enrobé lisse', level: 'manuel', benches: true, wc: true,
+    parking: { label: 'Places PMR quai Ligny (à vérifier)', lat: 47.4752, lon: -0.5582 },
+    route: [[47.4762, -0.5590], [47.4740, -0.5570], [47.4712, -0.5560], [47.4688, -0.5562], [47.4668, -0.5572]],
+    description: 'Promenade le long de la Maine, larges allées en enrobé, vue sur le château. Quelques bordures abaissées à repérer aux traversées.',
+  },
+  {
+    id: 'walk-lac', title: 'Tour du Lac de Maine',
+    city: 'Angers', lat: 47.4625, lon: -0.5925, emoji: '🦆', g: ['#2b9348', '#0077b6'],
+    distance: 4.8, slope: 2, surface: 'mixte enrobé / stabilisé', level: 'assist', benches: true, wc: true,
+    parking: { label: 'Parking base nautique — places PMR (à vérifier)', lat: 47.4630, lon: -0.5905 },
+    route: [[47.4625, -0.5925], [47.4600, -0.5990], [47.4560, -0.6010], [47.4530, -0.5960], [47.4545, -0.5890], [47.4590, -0.5880], [47.4625, -0.5925]],
+    description: 'Boucle plate autour du lac. Portions en stabilisé compact : une 3e roue rend le tour plus confortable.',
+  },
+  {
+    id: 'walk-balzac', title: 'Parc de Balzac — prairies et étangs',
+    city: 'Angers', lat: 47.4602, lon: -0.5715, emoji: '🌾', g: ['#606c38', '#bc6c25'],
+    distance: 2.6, slope: 5, surface: 'stabilisé / terre', level: 'elec', benches: true, wc: false,
+    parking: { label: 'Entrée boulevard Jean-Moulin (à vérifier)', lat: 47.4612, lon: -0.5700 },
+    route: [[47.4602, -0.5715], [47.4585, -0.5750], [47.4560, -0.5770], [47.4545, -0.5735], [47.4570, -0.5700], [47.4602, -0.5715]],
+    description: 'Grand parc naturel. Chemins en terre pouvant être boueux après la pluie : fauteuil électrique ou tout-terrain conseillé.',
+  },
+].map((w) => ({ ...w, source: 'demo', trustBase: 'organisateur' }));
+
+/* ---------------------------------------------------------------------
+   5. STOCKAGE — localStorage par défaut, Supabase si configuré
+   --------------------------------------------------------------------- */
+const Store = {
+  backend: 'local',
+  sb: null,
+
+  async init() {
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+    try {
+      const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+      this.sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+      this.backend = 'supabase';
+    } catch (e) {
+      console.warn('[Supabase] indisponible, repli localStorage', e);
+    }
+  },
+
+  // Fiches ajoutées par la communauté : kind = 'event' | 'walk'
+  async listItems() {
+    if (this.backend === 'supabase') {
+      const { data, error } = await this.sb.from('rs_items').select('id, kind, data, created_at').order('created_at', { ascending: false }).limit(500);
+      if (!error) return data.map((r) => ({ ...r.data, id: `sb-${r.id}`, kind: r.kind, source: 'user' }));
+      console.warn('[Supabase] lecture', error);
+    }
+    return ls.get('rs:items', []);
+  },
+
+  async addItem(kind, data) {
+    if (this.backend === 'supabase') {
+      const { data: row, error } = await this.sb.from('rs_items').insert({ kind, city: data.city, data }).select('id').single();
+      if (error) throw error;
+      return `sb-${row.id}`;
+    }
+    const items = ls.get('rs:items', []);
+    const id = `user-${uuid()}`;
+    items.unshift({ ...data, id, kind, source: 'user' });
+    ls.set('rs:items', items);
+    return id;
+  },
+
+  async confirmations() {
+    if (this.backend === 'supabase') {
+      const { data, error } = await this.sb.from('rs_confirmations').select('item_id').limit(10000);
+      if (!error) return data.reduce((acc, r) => ((acc[r.item_id] = (acc[r.item_id] || 0) + 1), acc), {});
+    }
+    return ls.get('rs:confirmations', {});
+  },
+
+  hasVoted(id) { return ls.get('rs:myVotes', []).includes(id); },
+
+  async confirm(id) {
+    if (this.hasVoted(id)) return false;
+    if (this.backend === 'supabase') {
+      const { error } = await this.sb.from('rs_confirmations').insert({ item_id: id, device_id: DEVICE_ID });
+      if (error && error.code !== '23505') throw error; // 23505 = déjà voté (contrainte unique)
+    } else {
+      const c = ls.get('rs:confirmations', {});
+      c[id] = (c[id] || 0) + 1;
+      ls.set('rs:confirmations', c);
+    }
+    ls.set('rs:myVotes', [...ls.get('rs:myVotes', []), id]);
+    return true;
+  },
+};
+
+/* Favoris : on garde un instantané de la fiche pour la retrouver même hors de la ville courante */
+const Favs = {
+  all() { return ls.get('rs:favs', {}); },
+  has(id) { return Boolean(this.all()[id]); },
+  toggle(item) {
+    const f = this.all();
+    if (f[item.id]) delete f[item.id];
+    else f[item.id] = { ...item, start: item.start?.toISOString?.() ?? item.start, end: item.end?.toISOString?.() ?? item.end };
+    ls.set('rs:favs', f);
+    return Boolean(f[item.id]);
+  },
+};
+
+/* ---------------------------------------------------------------------
+   6. OPENAGENDA
+   Doc : https://developers.openagenda.com/en/evenements/lecture
+   --------------------------------------------------------------------- */
+const tr = (v) => (v == null ? '' : typeof v === 'string' ? v : v.fr ?? Object.values(v)[0] ?? '');
+
+function guessCategory(text) {
+  const t = norm(text);
+  if (/concert|live|musique|dj|jazz|rock|rap/.test(t)) return 'concert';
+  if (/festival/.test(t)) return 'festival';
+  if (/expo|musee|galerie/.test(t)) return 'expo';
+  if (/match|sport|course|tournoi|basket|foot|rugby|hand/.test(t)) return 'sport';
+  if (/theatre|spectacle|danse|cirque|humour/.test(t)) return 'spectacle';
+  if (/soiree|bal|club|fete/.test(t)) return 'soiree';
+  return 'autre';
+}
+
+function mapOpenAgenda(e) {
+  const loc = e.location || {};
+  const now = Date.now();
+  const timings = (e.timings || []).map((t) => ({ begin: new Date(t.begin), end: new Date(t.end) }));
+  const next = timings.find((t) => t.end.getTime() > now) || timings[0] || { begin: new Date(e.firstTiming?.begin || now), end: new Date(e.lastTiming?.end || now) };
+  const title = tr(e.title);
+  const conditions = tr(e.conditions);
+  const reg = (e.registration || []).find((r) => r.type === 'link');
+  const img = e.image ? `${e.image.base || ''}${e.image.filename || ''}` : '';
+  return {
+    id: `oa-${e.uid}`,
+    source: 'openagenda',
+    category: guessCategory(`${title} ${tr(e.keywords)} ${tr(e.description)}`),
+    title,
+    start: next.begin, end: next.end,
+    venue: loc.name || '', address: loc.address || '', city: loc.city || '',
+    lat: loc.latitude, lon: loc.longitude,
+    image: safeUrl(img),
+    price: conditions,
+    ticketUrl: reg ? safeUrl(reg.value) : '',
+    description: tr(e.description),
+    // OpenAgenda ne déclare que « accessible moteur » : les critères détaillés restent à vérifier.
+    pmr: { stage: 'averifier', toilets: 'averifier', companionFree: /accompagn\w*\s+(gratuit|offert)/i.test(conditions) ? true : null },
+    trustBase: 'organisateur',
+    seedConfirmations: 0,
+    url: e.slug ? `https://openagenda.com/agendas/${OPENAGENDA_AGENDA_UID}/events/${e.slug}` : '',
+  };
+}
+
+async function fetchOpenAgenda(city) {
+  const url = new URL(`https://api.openagenda.com/v2/agendas/${encodeURIComponent(OPENAGENDA_AGENDA_UID)}/events`);
+  url.searchParams.set('key', OPENAGENDA_API_KEY);
+  url.searchParams.append('relative[]', 'current');
+  url.searchParams.append('relative[]', 'upcoming');
+  url.searchParams.append('accessibility[]', 'mi'); // mi = handicap moteur
+  url.searchParams.append('city[]', city);
+  url.searchParams.set('monolingual', 'fr');
+  url.searchParams.set('detailed', '1');
+  url.searchParams.set('size', '100');
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`OpenAgenda HTTP ${res.status}`);
+  const json = await res.json();
+  return (json.events || []).map(mapOpenAgenda);
+}
+
+/* ---------------------------------------------------------------------
+   7. ÉTAT
+   --------------------------------------------------------------------- */
+const state = {
+  city: ls.get('rs:city', DEFAULT_CITY),
+  events: [],
+  userItems: [],
+  confirmations: {},
+  filters: new Set(),
+  equip: 'all',
+  walkFavOnly: false,
+  view: 'list',
+  mode: 'demo', // 'demo' | 'openagenda' | 'error'
+  map: null,
+  miniMap: null,
+};
+
+const isDemoMode = () => !OPENAGENDA_API_KEY || !OPENAGENDA_AGENDA_UID;
+
+function confirmCount(item) { return (item.seedConfirmations || 0) + (state.confirmations[item.id] || 0); }
+function trustOf(item) { return confirmCount(item) >= CONFIRMATIONS_FOR_COMMUNITY_BADGE ? 'communaute' : 'organisateur'; }
+
+function allWalks() {
+  const user = state.userItems.filter((i) => i.kind === 'walk');
+  return [...user, ...WALKS];
+}
+function findItem(id) {
+  return state.events.find((e) => e.id === id)
+    || allWalks().find((w) => w.id === id)
+    || state.userItems.find((i) => i.id === id)
+    || reviveFav(Favs.all()[id]);
+}
+function reviveFav(f) { return f ? { ...f, start: f.start ? new Date(f.start) : undefined, end: f.end ? new Date(f.end) : undefined } : undefined; }
+
+/* ---------------------------------------------------------------------
+   8. RENDU — badges
+   --------------------------------------------------------------------- */
+const TRI = {
+  oui: { cls: 'ok', txt: 'Oui', ico: '✅' },
+  non: { cls: 'no', txt: 'Non', ico: '❌' },
+  averifier: { cls: 'warn', txt: 'À vérifier', ico: '❓' },
+};
+function triBadge(v) { const t = TRI[v] || TRI.averifier; return `<span class="badge ${t.cls}"><span aria-hidden="true">${t.ico}</span> ${t.txt}</span>`; }
+
+function trustBadge(item) {
+  return trustOf(item) === 'communaute'
+    ? `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`
+    : `<span class="badge info"><span aria-hidden="true">📝</span> Déclaré par l'organisateur</span>`;
+}
+
+function companionBadge(v) {
+  if (v === true) return `<span class="badge ok"><span aria-hidden="true">🤝</span> Accompagnant gratuit</span>`;
+  if (v === false) return `<span class="badge no"><span aria-hidden="true">🤝</span> Accompagnant payant</span>`;
+  return `<span class="badge warn"><span aria-hidden="true">🤝</span> Accompagnant : à vérifier</span>`;
+}
+
+function media(item, cls) {
+  const c = CATS[item.category] || {};
+  const g = item.g || c.g || CATS.autre.g;
+  const emoji = item.emoji || c.emoji || '✨';
+  const img = item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy" onerror="this.remove()">` : '';
+  return `<div class="${cls}" style="--g1:${esc(g[0])};--g2:${esc(g[1])}"><span aria-hidden="true">${emoji}</span>${img}`;
+}
+
+/* ---------------------------------------------------------------------
+   9. ONGLET SORTIES
+   --------------------------------------------------------------------- */
+function filteredEvents() {
+  const now = new Date();
+  const [wkStart, wkEnd] = weekendRange(now);
+  let list = state.filters.has('favorites')
+    ? Object.values(Favs.all()).filter((f) => f.kind !== 'walk').map(reviveFav)
+    : state.events;
+
+  list = list.filter((e) => !e.end || e.end >= now);
+  for (const f of state.filters) {
+    if (f === 'tonight') list = list.filter((e) => sameDay(e.start, now) && e.start.getHours() >= 17);
+    if (f === 'weekend') list = list.filter((e) => e.start <= wkEnd && (e.end || e.start) >= wkStart);
+    if (f === 'companion') list = list.filter((e) => e.pmr?.companionFree === true);
+    if (f === 'verified') list = list.filter((e) => trustOf(e) === 'communaute');
+  }
+  return list.sort((a, b) => a.start - b.start);
+}
+
+function eventCard(e) {
+  const c = CATS[e.category] || CATS.autre;
+  const sameDayEvt = e.end && sameDay(e.start, e.end);
+  const when = e.start < new Date() && e.end > new Date() && !sameDayEvt ? 'En cours' : fmtDay.format(e.start);
+  return `
+  <a class="card" href="#event/${encodeURIComponent(e.id)}">
+    ${media(e, 'card-media')}
+      <span class="card-date">${esc(when)}</span>
+      ${e.source === 'demo' ? '<span class="card-tag">Démo</span>' : e.source === 'user' ? '<span class="card-tag">Communauté</span>' : ''}
+      ${Favs.has(e.id) ? '<span class="card-fav" aria-label="Dans vos favoris">⭐</span>' : ''}
+    </div>
+    <div class="card-body">
+      <p class="card-cat">${c.emoji} ${esc(c.label)}</p>
+      <h2 class="card-title">${esc(e.title)}</h2>
+      <p class="card-meta">📍 ${esc(e.venue || e.city)} · ${esc(fmtTime.format(e.start))}</p>
+      <ul class="badges" aria-label="Accessibilité">
+        <li>${trustBadge(e)}</li>
+        <li><span class="badge ${TRI[e.pmr?.stage]?.cls || 'warn'}">👁 Scène : ${esc((TRI[e.pmr?.stage] || TRI.averifier).txt)}</span></li>
+        <li><span class="badge ${TRI[e.pmr?.toilets]?.cls || 'warn'}">🚻 WC PMR : ${esc((TRI[e.pmr?.toilets] || TRI.averifier).txt)}</span></li>
+        ${e.pmr?.companionFree === true ? `<li>${companionBadge(true)}</li>` : ''}
+      </ul>
+    </div>
+  </a>`;
+}
+
+function renderEvents() {
+  const list = filteredEvents();
+  $('#events-list').innerHTML = list.length
+    ? list.map(eventCard).join('')
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucune sortie ne correspond.<br>Essayez d'enlever un filtre ou de proposer un événement dans l'onglet « Proposer ».</div>`;
+  $('#events-count').textContent = `${list.length} sortie${list.length > 1 ? 's' : ''} accessible${list.length > 1 ? 's' : ''}`;
+}
+
+function renderBanner(extra = '') {
+  const b = $('#source-banner');
+  b.classList.toggle('warn', state.mode !== 'openagenda');
+  if (state.mode === 'openagenda') {
+    b.innerHTML = `<span aria-hidden="true">📡</span><span>Événements <strong>OpenAgenda</strong> marqués accessibles (handicap moteur) + fiches de la communauté.${extra}</span>`;
+  } else if (state.mode === 'error') {
+    b.innerHTML = `<span aria-hidden="true">⚠️</span><span>OpenAgenda ne répond pas : affichage des données de démonstration.${extra}</span>`;
+  } else {
+    b.innerHTML = `<span aria-hidden="true">🧪</span><span><strong>Mode démo</strong> : événements et infos d'accessibilité fictifs (Angers). Ajoutez votre clé OpenAgenda en haut d'app.js pour des données réelles.${extra}</span>`;
+  }
+}
+
+async function loadEvents() {
+  const list = $('#events-list');
+  list.setAttribute('aria-busy', 'true');
+  list.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+  $('#city-label').textContent = state.city;
+
+  let base = [];
+  if (isDemoMode()) {
+    state.mode = 'demo';
+    base = norm(state.city) === norm('Angers') ? demoEvents() : [];
+  } else {
+    try {
+      base = await fetchOpenAgenda(state.city);
+      state.mode = 'openagenda';
+    } catch (err) {
+      console.error(err);
+      state.mode = 'error';
+      base = norm(state.city) === norm('Angers') ? demoEvents() : [];
+    }
+  }
+  const user = state.userItems
+    .filter((i) => i.kind === 'event' && norm(i.city) === norm(state.city))
+    .map((i) => ({ ...i, start: new Date(i.start), end: i.end ? new Date(i.end) : new Date(new Date(i.start).getTime() + 3 * 3600e3) }));
+
+  state.events = [...user, ...base];
+  const note = isDemoMode() && norm(state.city) !== norm('Angers') ? ' Les données de démo ne couvrent qu\'Angers.' : '';
+  renderBanner(note);
+  list.setAttribute('aria-busy', 'false');
+  renderEvents();
+}
+
+async function setCity(city) {
+  city = city.trim();
+  if (!city) return;
+  state.city = city.charAt(0).toUpperCase() + city.slice(1);
+  ls.set('rs:city', state.city);
+  await loadEvents();
+  if (!$('#panel-sorties').hidden) $('#events-count').focus?.();
+}
+
+async function geolocateCity() {
+  if (!('geolocation' in navigator)) return toast('Géolocalisation indisponible sur cet appareil');
+  toast('Recherche de votre position…');
+  navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=fr&lat=${coords.latitude}&lon=${coords.longitude}`);
+      const j = await r.json();
+      const a = j.address || {};
+      const city = a.city || a.town || a.village || a.municipality;
+      if (city) { $('#city-input').value = city; await setCity(city); toast(`📍 ${city}`); }
+      else toast('Ville introuvable pour cette position');
+    } catch { toast('Impossible de trouver la ville'); }
+  }, () => toast('Position refusée ou indisponible'), { enableHighAccuracy: false, timeout: 10000 });
+}
+
+/* ---------------------------------------------------------------------
+   10. ONGLET BALADES
+   --------------------------------------------------------------------- */
+function filteredWalks() {
+  let list = allWalks();
+  if (state.equip !== 'all') {
+    const max = LEVELS[state.equip].rank;
+    list = list.filter((w) => (LEVELS[w.level]?.rank || 3) <= max);
+  }
+  if (state.walkFavOnly) list = list.filter((w) => Favs.has(w.id));
+  return list;
+}
+
+function walkCard(w) {
+  const lvl = LEVELS[w.level] || LEVELS.elec;
+  return `
+  <a class="card" href="#walk/${encodeURIComponent(w.id)}">
+    ${media({ ...w, emoji: w.emoji || '🌲', g: w.g || ['#2b9348', '#606c38'] }, 'card-media')}
+      <span class="card-date">${esc(w.distance)} km</span>
+      ${w.source === 'demo' ? '<span class="card-tag">Démo</span>' : w.source === 'user' ? '<span class="card-tag">Communauté</span>' : ''}
+      ${Favs.has(w.id) ? '<span class="card-fav" aria-label="Dans vos favoris">⭐</span>' : ''}
+    </div>
+    <div class="card-body">
+      <p class="card-cat">🌲 Balade · ${esc(w.city)}</p>
+      <h2 class="card-title">${esc(w.title)}</h2>
+      <p class="card-meta">Pente max ${esc(w.slope)} % · ${esc(w.surface)}</p>
+      <ul class="badges" aria-label="Accessibilité">
+        <li><span class="badge ${w.level === 'manuel' ? 'ok' : w.level === 'assist' ? 'info' : 'warn'}">${esc(lvl.short)}</span></li>
+        ${w.wc ? '<li><span class="badge ok">🚻 WC PMR</span></li>' : ''}
+        ${w.benches ? '<li><span class="badge ok">🪑 Bancs</span></li>' : ''}
+        <li>${trustBadge(w)}</li>
+      </ul>
+    </div>
+  </a>`;
+}
+
+function renderWalks() {
+  const list = filteredWalks();
+  $('#walks-list').innerHTML = list.length
+    ? list.map(walkCard).join('')
+    : `<div class="empty"><b aria-hidden="true">🌲</b>Aucune balade pour ce niveau d'équipement.<br>Vous en connaissez une ? Ajoutez-la dans « Proposer ».</div>`;
+  $('#walks-count').textContent = `${list.length} balade${list.length > 1 ? 's' : ''}`;
+  if (state.view === 'map') renderWalksMap(list);
+}
+
+function tileLayer() {
+  return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  });
+}
+const pinIcon = (txt, cls = '') => L.divIcon({ className: '', html: `<div class="pin ${cls}" aria-hidden="true">${txt}</div>`, iconSize: [38, 38], iconAnchor: [19, 19], popupAnchor: [0, -18] });
+
+let walksLayer;
+function renderWalksMap(list = filteredWalks()) {
+  if (typeof L === 'undefined') return;
+  if (!state.map) {
+    state.map = L.map('walks-map', { zoomControl: true }).setView([47.468, -0.565], 13);
+    tileLayer().addTo(state.map);
+  }
+  walksLayer?.remove();
+  walksLayer = L.layerGroup().addTo(state.map);
+  const bounds = [];
+  for (const w of list) {
+    if (w.route?.length > 1) L.polyline(w.route, { color: '#d4ff3a', weight: 5, opacity: .9 }).addTo(walksLayer);
+    const m = L.marker([w.lat, w.lon], { icon: pinIcon(w.emoji || '🌲'), title: w.title, alt: w.title, keyboard: true }).addTo(walksLayer);
+    m.bindPopup(`<strong>${esc(w.title)}</strong><br>${esc(w.distance)} km · pente ${esc(w.slope)} %<br><a href="#walk/${encodeURIComponent(w.id)}">Voir la fiche</a>`);
+    bounds.push([w.lat, w.lon]);
+    if (w.parking?.lat) {
+      L.marker([w.parking.lat, w.parking.lon], { icon: pinIcon('P', 'parking'), title: `Parking PMR : ${w.parking.label}`, alt: 'Parking PMR' })
+        .bindPopup(`🅿️ ${esc(w.parking.label)}`).addTo(walksLayer);
+    }
+  }
+  setTimeout(() => {
+    state.map.invalidateSize();
+    if (bounds.length) state.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+  }, 50);
+}
+
+function setView(v) {
+  state.view = v;
+  $('#view-list').setAttribute('aria-pressed', String(v === 'list'));
+  $('#view-map').setAttribute('aria-pressed', String(v === 'map'));
+  $('#walks-list').hidden = v !== 'list';
+  $('#walks-map').hidden = v !== 'map';
+  if (v === 'map') renderWalksMap();
+}
+
+/* ---------------------------------------------------------------------
+   11. FICHES (dialog)
+   --------------------------------------------------------------------- */
+function actionsHtml(item, lat, lon, label) {
+  const hasGeo = Number.isFinite(+lat) && Number.isFinite(+lon) && lat !== null && lat !== '';
+  const fav = Favs.has(item.id);
+  return `
+  <div class="actions">
+    ${hasGeo
+      ? `<a class="btn btn-gps" href="${esc(gpsUrl(lat, lon, label))}" target="_blank" rel="noopener">🧭 Y aller avec GPS PMR<span class="sr-only"> (nouvel onglet)</span></a>`
+      : `<p class="help">Position inconnue : impossible de lancer le guidage GPS PMR.</p>`}
+    <div class="actions-row">
+      <button type="button" class="btn btn-ghost" data-act="share">📤 Partager</button>
+      <button type="button" class="btn btn-ghost" data-act="fav" aria-pressed="${fav}">⭐ ${fav ? 'Favori' : 'Favoris'}</button>
+      <button type="button" class="btn btn-ghost" data-act="close">Fermer</button>
+    </div>
+  </div>`;
+}
+
+function confirmHtml(item) {
+  const n = confirmCount(item);
+  const voted = Store.hasVoted(item.id);
+  return `
+  <div class="confirm-box">
+    <span><strong>${n}</strong> confirmation${n > 1 ? 's' : ''} sur place en fauteuil</span>
+    <button type="button" class="btn ${voted ? 'btn-ghost' : 'btn-primary'}" data-act="confirm" ${voted ? 'aria-disabled="true"' : ''}>
+      ${voted ? '✔ Vous avez confirmé' : '✅ Infos confirmées sur place'}
+    </button>
+  </div>`;
+}
+
+function eventSheet(e) {
+  const c = CATS[e.category] || CATS.autre;
+  const ticket = safeUrl(e.ticketUrl);
+  const dateTxt = e.end && !sameDay(e.start, e.end) && e.end - e.start > 36 * 3600e3
+    ? `Du ${fmtDay.format(e.start)} au ${fmtDay.format(e.end)}`
+    : fmtFull.format(e.start);
+  return `
+  ${media(e, 'sheet-hero')}</div>
+  <div class="sheet-body">
+    <p class="kicker">${c.emoji} ${esc(c.label)}</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(e.title)}</h2>
+    <p class="sheet-meta">🗓 ${esc(dateTxt)}</p>
+    <p class="sheet-meta">📍 ${esc([e.venue, e.address, e.city].filter(Boolean).join(', '))}</p>
+    ${e.price ? `<p class="sheet-meta">💶 ${esc(e.price)}</p>` : ''}
+    <ul class="badges"><li>${trustBadge(e)}</li></ul>
+    ${e.source === 'demo' ? '<p class="demo-flag">🧪 Fiche de démonstration : ces informations sont fictives.</p>' : ''}
+
+    ${actionsHtml(e, e.lat, e.lon, e.venue || e.title)}
+
+    <section class="sheet-section" aria-labelledby="truth-h">
+      <h3 id="truth-h">♿ Fiche Vérité PMR</h3>
+      <dl class="truth">
+        <div class="truth-row"><dt>👁 Visibilité scène / plateforme PMR</dt><dd>${triBadge(e.pmr?.stage)}</dd></div>
+        <div class="truth-row"><dt>🚻 Toilettes PMR ouvertes en soirée</dt><dd>${triBadge(e.pmr?.toilets)}</dd></div>
+        <div class="truth-row"><dt>🎟 Tarif &amp; accompagnant</dt><dd>${companionBadge(e.pmr?.companionFree)}</dd></div>
+        <div class="truth-row"><dt>🏅 Niveau de confiance</dt><dd>${trustBadge(e)}</dd></div>
+      </dl>
+      ${ticket ? `<p><a class="btn btn-ghost btn-block" href="${esc(ticket)}" target="_blank" rel="noopener">🎟 Billetterie PMR<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
+      ${confirmHtml(e)}
+    </section>
+
+    ${e.description ? `<section class="sheet-section"><h3>À savoir</h3><p>${esc(e.description).slice(0, 1200)}</p></section>` : ''}
+    ${e.url ? `<p class="help"><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">Voir sur OpenAgenda</a></p>` : ''}
+  </div>`;
+}
+
+function walkSheet(w) {
+  const lvl = LEVELS[w.level] || LEVELS.elec;
+  const p = w.parking || {};
+  return `
+  ${media({ ...w, emoji: w.emoji || '🌲', g: w.g || ['#2b9348', '#606c38'] }, 'sheet-hero')}</div>
+  <div class="sheet-body">
+    <p class="kicker">🌲 Balade · ${esc(w.city)}</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(w.title)}</h2>
+    <ul class="badges">
+      <li><span class="badge ${w.level === 'manuel' ? 'ok' : w.level === 'assist' ? 'info' : 'warn'}">${esc(lvl.label)}</span></li>
+      <li>${trustBadge(w)}</li>
+    </ul>
+    ${w.source === 'demo' ? '<p class="demo-flag">🧪 Données indicatives à confirmer sur place (pentes, revêtement, parking).</p>' : ''}
+
+    ${actionsHtml(w, w.lat, w.lon, `Départ : ${w.title}`)}
+
+    <section class="sheet-section" aria-labelledby="walk-h">
+      <h3 id="walk-h">Le parcours</h3>
+      <div class="stats">
+        <div class="stat"><b>${esc(w.distance)}</b><span>km</span></div>
+        <div class="stat"><b>${esc(w.slope)} %</b><span>pente max</span></div>
+        <div class="stat"><b aria-hidden="true">${w.level === 'manuel' ? '♿' : w.level === 'assist' ? '🦾' : '⚡'}</b><span>${esc(lvl.short.replace(/^\S+\s/, ''))}</span></div>
+      </div>
+      <dl class="truth" style="margin-top:12px">
+        <div class="truth-row"><dt>🛣 Revêtement</dt><dd>${esc(w.surface)}</dd></div>
+        <div class="truth-row"><dt>🪑 Bancs sur le trajet</dt><dd>${triBadge(w.benches ? 'oui' : 'non')}</dd></div>
+        <div class="truth-row"><dt>🚻 Toilettes PMR sur le trajet</dt><dd>${triBadge(w.wc ? 'oui' : 'non')}</dd></div>
+        <div class="truth-row"><dt>🅿️ Place PMR la plus proche</dt><dd>${esc(p.label || 'Non renseignée')}</dd></div>
+      </dl>
+      ${p.lat ? `<p><a class="btn btn-ghost btn-block" href="${esc(gpsUrl(p.lat, p.lon, `Parking PMR — ${w.title}`))}" target="_blank" rel="noopener">🅿️ GPS PMR vers le parking<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
+      <div id="mini-map" class="map-mini" role="img" aria-label="Carte du parcours ${esc(w.title)}"></div>
+      ${confirmHtml(w)}
+    </section>
+    ${w.description ? `<section class="sheet-section"><h3>À savoir</h3><p>${esc(w.description)}</p></section>` : ''}
+  </div>`;
+}
+
+let currentItem = null;
+let lastFocus = null;
+
+function openSheet(item) {
+  if (!item) { toast('Fiche introuvable'); return; }
+  currentItem = item;
+  const isWalk = item.kind === 'walk' || item.id.startsWith('walk-') || item.distance !== undefined;
+  $('#sheet-content').innerHTML = isWalk ? walkSheet(item) : eventSheet(item);
+  const dlg = $('#sheet');
+  if (!dlg.open) { lastFocus = document.activeElement; dlg.showModal(); }
+  $('#sheet-title').focus();
+
+  if (isWalk && typeof L !== 'undefined') {
+    state.miniMap?.remove();
+    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 15);
+    tileLayer().addTo(state.miniMap);
+    const pts = item.route?.length > 1 ? item.route : [[item.lat, item.lon]];
+    if (pts.length > 1) L.polyline(pts, { color: '#d4ff3a', weight: 6 }).addTo(state.miniMap);
+    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji || '🌲'), keyboard: false }).addTo(state.miniMap);
+    if (item.parking?.lat) L.marker([item.parking.lat, item.parking.lon], { icon: pinIcon('P', 'parking'), keyboard: false }).addTo(state.miniMap);
+    setTimeout(() => { state.miniMap.invalidateSize(); if (pts.length > 1) state.miniMap.fitBounds(pts, { padding: [20, 20] }); }, 80);
+  }
+}
+
+function closeSheet() {
+  const dlg = $('#sheet');
+  if (dlg.open) dlg.close();
+}
+
+async function onSheetAction(act) {
+  const item = currentItem;
+  if (!item) return;
+  if (act === 'close') return closeSheet();
+
+  if (act === 'fav') {
+    const on = Favs.toggle({ ...item, kind: item.kind || (item.distance !== undefined ? 'walk' : 'event') });
+    toast(on ? '⭐ Ajouté aux favoris' : 'Retiré des favoris');
+    const b = $('[data-act="fav"]');
+    b.setAttribute('aria-pressed', String(on));
+    b.textContent = `⭐ ${on ? 'Favori' : 'Favoris'}`;
+    renderEvents(); renderWalks();
+  }
+
+  if (act === 'share') {
+    const type = item.distance !== undefined ? 'walk' : 'event';
+    const url = `${location.origin}${location.pathname}#${type}/${encodeURIComponent(item.id)}`;
+    const text = `♿ ${item.title} — fiche accessibilité sur Roule & Sors`;
+    try {
+      if (navigator.share) await navigator.share({ title: item.title, text, url });
+      else { await navigator.clipboard.writeText(url); toast('🔗 Lien copié'); }
+    } catch (err) {
+      if (err?.name !== 'AbortError') { try { await navigator.clipboard.writeText(url); toast('🔗 Lien copié'); } catch { prompt('Copiez ce lien :', url); } }
+    }
+  }
+
+  if (act === 'confirm') {
+    if (Store.hasVoted(item.id)) return toast('Vous avez déjà confirmé cette fiche');
+    try {
+      await Store.confirm(item.id);
+      state.confirmations = await Store.confirmations();
+      toast('✅ Merci ! Confirmation enregistrée');
+      openSheet(item); // rafraîchit la fiche
+      renderEvents(); renderWalks(); renderVerify();
+    } catch (err) {
+      console.error(err);
+      toast('Échec de l\'enregistrement, réessayez');
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------
+   12. ONGLET PROPOSER / VÉRIFIER
+   --------------------------------------------------------------------- */
+function setMode(m) {
+  $('#mode-add').setAttribute('aria-pressed', String(m === 'add'));
+  $('#mode-verify').setAttribute('aria-pressed', String(m === 'verify'));
+  $('#add-form').hidden = m !== 'add';
+  $('#verify-view').hidden = m !== 'verify';
+  if (m === 'verify') renderVerify();
+}
+
+function setKind(kind) {
+  $('#event-fields').hidden = kind !== 'event';
+  $('#walk-fields').hidden = kind !== 'walk';
+}
+
+function renderVerify() {
+  const q = norm($('#verify-search')?.value);
+  const items = [...state.events.map((e) => ({ ...e, _t: 'event' })), ...allWalks().map((w) => ({ ...w, _t: 'walk' }))]
+    .filter((i) => !q || norm(`${i.title} ${i.venue || ''} ${i.city || ''}`).includes(q));
+  $('#verify-list').innerHTML = items.length
+    ? items.map((i) => `
+      <li><a href="#${i._t}/${encodeURIComponent(i.id)}">
+        <span>${i._t === 'walk' ? '🌲' : (CATS[i.category] || CATS.autre).emoji} <strong>${esc(i.title)}</strong>
+          <small>${esc(i.venue || i.city || '')} · ${confirmCount(i)} confirmation${confirmCount(i) > 1 ? 's' : ''}</small></span>
+        <span aria-hidden="true">${Store.hasVoted(i.id) ? '✔' : '›'}</span>
+      </a></li>`).join('')
+    : '<li class="empty">Aucune fiche trouvée.</li>';
+}
+
+async function geocode(q) {
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=fr&q=${encodeURIComponent(q)}`);
+  const j = await r.json();
+  return j[0] ? { lat: +j[0].lat, lon: +j[0].lon } : null;
+}
+
+function showErrors(form, errors) {
+  const box = $('#form-errors');
+  $$('[aria-invalid]', form).forEach((el) => el.removeAttribute('aria-invalid'));
+  if (!errors.length) { box.hidden = true; return; }
+  errors.forEach(([name]) => form.elements[name]?.setAttribute('aria-invalid', 'true'));
+  box.innerHTML = `<strong>${errors.length} champ${errors.length > 1 ? 's' : ''} à corriger :</strong><ul>${errors.map(([n, m]) => `<li><a href="#" data-focus="${esc(n)}">${esc(m)}</a></li>`).join('')}</ul>`;
+  box.hidden = false;
+  box.focus();
+}
+
+async function onSubmit(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  const fd = new FormData(form);
+  const kind = fd.get('kind');
+  const v = (k) => String(fd.get(k) ?? '').trim();
+  const errors = [];
+
+  if (!v('title')) errors.push(['title', 'Indiquez un nom']);
+  if (!v('city')) errors.push(['city', 'Indiquez une ville']);
+  if (kind === 'event' && !v('date')) errors.push(['date', 'Indiquez la date et l\'heure']);
+  if (kind === 'event' && v('ticket') && !safeUrl(v('ticket'))) errors.push(['ticket', 'Le lien billetterie doit commencer par https://']);
+  if (kind === 'walk' && !(+v('distance') > 0)) errors.push(['distance', 'Indiquez la distance en km']);
+  if (kind === 'walk' && v('slope') === '') errors.push(['slope', 'Indiquez la pente maximale']);
+  showErrors(form, errors);
+  if (errors.length) return;
+
+  const btn = form.querySelector('[type="submit"]');
+  btn.disabled = true; btn.textContent = 'Publication…';
+
+  try {
+    let lat = parseFloat(v('lat')), lon = parseFloat(v('lon'));
+    if (!Number.isFinite(lat) && (v('address') || v('venue'))) {
+      const g = await geocode([v('venue'), v('address'), v('city')].filter(Boolean).join(', ')).catch(() => null);
+      if (g) ({ lat, lon } = g);
+    }
+    const common = {
+      title: v('title').slice(0, 120), city: v('city').slice(0, 80), venue: v('venue'), address: v('address'),
+      lat: Number.isFinite(lat) ? lat : null, lon: Number.isFinite(lon) ? lon : null,
+      description: v('description').slice(0, 800), trustBase: 'communaute', createdAt: new Date().toISOString(),
+    };
+    const data = kind === 'event'
+      ? { ...common, category: v('category') || 'autre', start: new Date(v('date')).toISOString(), price: v('price'), ticketUrl: safeUrl(v('ticket')),
+          pmr: { stage: v('stage') || 'averifier', toilets: v('toilets') || 'averifier', companionFree: fd.get('companion') === 'on' ? true : null } }
+      : { ...common, distance: +v('distance'), slope: +v('slope'), surface: v('surface'), level: v('level'),
+          benches: fd.get('benches') === 'on', wc: fd.get('wc') === 'on',
+          parking: { label: v('parking') || 'Non renseignée' } };
+
+    const id = await Store.addItem(kind, data);
+    if (fd.get('tested') === 'on') await Store.confirm(id);
+
+    state.userItems = await Store.listItems();
+    state.confirmations = await Store.confirmations();
+    form.reset();
+    $('#f-city').value = state.city;
+    setKind('event');
+    $('#coords-status').textContent = 'La position sert au bouton « Y aller avec GPS PMR ».';
+    toast('🎉 Fiche publiée, merci !');
+
+    if (kind === 'event') {
+      if (norm(data.city) !== norm(state.city)) { state.city = data.city; ls.set('rs:city', state.city); }
+      await loadEvents();
+      location.hash = `#event/${encodeURIComponent(id)}`;
+    } else {
+      renderWalks();
+      location.hash = `#walk/${encodeURIComponent(id)}`;
+    }
+  } catch (err) {
+    console.error(err);
+    toast('Échec de la publication, réessayez');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Publier la fiche';
+  }
+}
+
+/* ---------------------------------------------------------------------
+   13. ONGLETS + ROUTAGE PAR HASH (#sorties, #balades, #proposer, #event/ID, #walk/ID)
+   --------------------------------------------------------------------- */
+const TABS = ['sorties', 'balades', 'proposer'];
+
+let currentTab = 'sorties';
+function showTab(name) {
+  currentTab = name;
+  for (const t of TABS) {
+    const tab = $(`#tab-${t}`);
+    const on = t === name;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    $(`#panel-${t}`).hidden = !on;
+  }
+  if (name === 'balades' && state.view === 'map') renderWalksMap();
+  if (name === 'proposer' && !$('#verify-view').hidden) renderVerify();
+}
+
+function route() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  const [kind, ...rest] = h.split('/');
+  const id = rest.join('/');
+  // Une fiche s'ouvre par-dessus l'onglet courant (on reste sur « Proposer » si on vérifie une fiche)
+  if (kind === 'event' && id) { if (currentTab !== 'proposer') showTab('sorties'); openSheet(findItem(id)); return; }
+  if (kind === 'walk' && id) { if (currentTab !== 'proposer') showTab('balades'); openSheet(findItem(id)); return; }
+  closeSheet();
+  if (TABS.includes(kind)) showTab(kind);
+}
+
+/* ---------------------------------------------------------------------
+   14. THÈME
+   --------------------------------------------------------------------- */
+const THEMES = [
+  { id: 'dark', icon: '🌙', label: 'sombre', color: '#0b0b10' },
+  { id: 'light', icon: '☀️', label: 'clair', color: '#f6f6f9' },
+  { id: 'contrast', icon: '◐', label: 'contraste élevé', color: '#000000' },
+];
+function applyTheme(id) {
+  const t = THEMES.find((x) => x.id === id) || THEMES[0];
+  document.documentElement.dataset.theme = t.id;
+  $('#theme-icon').textContent = t.icon;
+  $('#theme-btn').setAttribute('aria-label', `Changer de thème (actuel : ${t.label})`);
+  $('meta[name="theme-color"]').setAttribute('content', t.color);
+  ls.set('rs:theme', t.id);
+}
+
+/* ---------------------------------------------------------------------
+   15. INITIALISATION
+   --------------------------------------------------------------------- */
+function bind() {
+  // Thème
+  $('#theme-btn').addEventListener('click', () => {
+    const i = THEMES.findIndex((t) => t.id === document.documentElement.dataset.theme);
+    applyTheme(THEMES[(i + 1) % THEMES.length].id);
+    toast(`Thème ${THEMES[(i + 1) % THEMES.length].label}`);
+  });
+
+  // Onglets : clic + flèches clavier (pattern ARIA Tabs)
+  $$('[role="tab"]').forEach((tab, i, all) => {
+    tab.addEventListener('click', () => { location.hash = `#${tab.dataset.tab}`; });
+    tab.addEventListener('keydown', (e) => {
+      let j = null;
+      if (e.key === 'ArrowRight') j = (i + 1) % all.length;
+      if (e.key === 'ArrowLeft') j = (i - 1 + all.length) % all.length;
+      if (e.key === 'Home') j = 0;
+      if (e.key === 'End') j = all.length - 1;
+      if (j !== null) { e.preventDefault(); all[j].focus(); location.hash = `#${all[j].dataset.tab}`; }
+    });
+  });
+
+  // Ville
+  $('#city-form').addEventListener('submit', (e) => { e.preventDefault(); setCity($('#city-input').value); });
+  $('#geo-btn').addEventListener('click', geolocateCity);
+
+  // Filtres sorties
+  $$('.chip[data-filter]').forEach((chip) => chip.addEventListener('click', () => {
+    const f = chip.dataset.filter;
+    const on = !state.filters.has(f);
+    on ? state.filters.add(f) : state.filters.delete(f);
+    chip.setAttribute('aria-pressed', String(on));
+    renderEvents();
+  }));
+
+  // Balades
+  $$('input[name="equip"]').forEach((r) => r.addEventListener('change', () => { state.equip = r.value; renderWalks(); }));
+  $('#view-list').addEventListener('click', () => setView('list'));
+  $('#view-map').addEventListener('click', () => setView('map'));
+  $('#walk-fav-filter').addEventListener('click', (e) => {
+    state.walkFavOnly = !state.walkFavOnly;
+    e.currentTarget.setAttribute('aria-pressed', String(state.walkFavOnly));
+    renderWalks();
+  });
+
+  // Fiche
+  const dlg = $('#sheet');
+  $('#sheet-close').addEventListener('click', closeSheet);
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) closeSheet(); }); // clic sur le fond
+  dlg.addEventListener('close', () => {
+    state.miniMap?.remove(); state.miniMap = null;
+    if (/^#(event|walk)\//.test(location.hash)) history.replaceState(null, '', `#${currentTab}`);
+    lastFocus?.focus?.();
+  });
+  $('#sheet-content').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (b) onSheetAction(b.dataset.act);
+  });
+
+  // Proposer / Vérifier
+  $('#mode-add').addEventListener('click', () => setMode('add'));
+  $('#mode-verify').addEventListener('click', () => setMode('verify'));
+  $$('input[name="kind"]').forEach((r) => r.addEventListener('change', () => setKind(r.value)));
+  $('#verify-search').addEventListener('input', renderVerify);
+  $('#add-form').addEventListener('submit', onSubmit);
+  $('#form-errors').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-focus]');
+    if (a) { e.preventDefault(); $('#add-form').elements[a.dataset.focus]?.focus(); }
+  });
+  $('#f-geo').addEventListener('click', () => {
+    if (!('geolocation' in navigator)) return toast('Géolocalisation indisponible');
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      const f = $('#add-form');
+      f.elements.lat.value = coords.latitude; f.elements.lon.value = coords.longitude;
+      $('#coords-status').textContent = `📍 Position enregistrée (${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}).`;
+    }, () => toast('Position refusée ou indisponible'), { enableHighAccuracy: true, timeout: 10000 });
+  });
+
+  window.addEventListener('hashchange', route);
+}
+
+function setupPWA() {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW', e)));
+  }
+  let deferred;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); deferred = e;
+    $('#install-btn').hidden = false;
+  });
+  $('#install-btn').addEventListener('click', async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    await deferred.userChoice;
+    deferred = null; $('#install-btn').hidden = true;
+  });
+}
+
+async function init() {
+  const prefersContrast = window.matchMedia?.('(prefers-contrast: more)').matches;
+  applyTheme(ls.get('rs:theme', prefersContrast ? 'contrast' : 'dark'));
+  bind();
+  setupPWA();
+
+  $('#city-input').value = state.city;
+  $('#f-city').value = state.city;
+
+  await Store.init();
+  $('#storage-note').textContent = Store.backend === 'supabase'
+    ? '🌍 Les fiches sont partagées avec toute la communauté.'
+    : '📱 Les fiches sont enregistrées sur cet appareil (partage global possible via Supabase).';
+
+  [state.userItems, state.confirmations] = await Promise.all([Store.listItems(), Store.confirmations()]);
+  renderWalks();
+  await loadEvents();
+
+  if (!location.hash) history.replaceState(null, '', '#sorties');
+  route();
+}
+
+init();

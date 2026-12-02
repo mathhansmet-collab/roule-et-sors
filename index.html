@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Roule &amp; Sors — Sorties et balades accessibles en fauteuil</title>
+  <meta name="description" content="Concerts, soirées, festivals, expos et balades 100 % accessibles en fauteuil roulant. Fiches vérifiées par la communauté.">
+  <meta name="theme-color" content="#0b0b10">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Roule &amp; Sors">
+
+  <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Aller au contenu</a>
+
+  <!-- ============ EN-TÊTE ============ -->
+  <header class="topbar">
+    <a class="brand" href="#sorties" aria-label="Roule et Sors, accueil">
+      <span class="brand-logo" aria-hidden="true">♿</span>
+      <span class="brand-name">Roule <span class="amp">&amp;</span> Sors</span>
+    </a>
+    <div class="topbar-actions">
+      <button id="install-btn" class="icon-btn" type="button" hidden>
+        <span aria-hidden="true">⬇️</span><span class="sr-only">Installer l'application</span>
+      </button>
+      <button id="theme-btn" class="icon-btn" type="button" aria-label="Changer de thème (actuel : sombre)">
+        <span aria-hidden="true" id="theme-icon">🌙</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+
+    <!-- ============ ONGLET 1 : SORTIES ============ -->
+    <section id="panel-sorties" class="panel" role="tabpanel" aria-labelledby="tab-sorties">
+      <div class="panel-head">
+        <p class="kicker">Sorties &amp; événements</p>
+        <h1 class="title">Ça se passe à <span id="city-label" class="accent">Angers</span></h1>
+      </div>
+
+      <form id="city-form" class="search" role="search">
+        <label for="city-input" class="sr-only">Ville</label>
+        <input id="city-input" name="city" type="search" placeholder="Rechercher une ville" autocomplete="address-level2" enterkeyhint="search">
+        <button type="submit" class="btn btn-ghost">Chercher</button>
+        <button type="button" id="geo-btn" class="icon-btn" aria-label="Utiliser ma position">
+          <span aria-hidden="true">📍</span>
+        </button>
+      </form>
+
+      <div id="source-banner" class="banner" role="note"></div>
+
+      <div class="chips" role="group" aria-label="Filtres rapides">
+        <button type="button" class="chip" data-filter="tonight" aria-pressed="false">🌙 Ce soir</button>
+        <button type="button" class="chip" data-filter="weekend" aria-pressed="false">🎉 Ce week-end</button>
+        <button type="button" class="chip" data-filter="companion" aria-pressed="false">🤝 Gratuit accompagnant</button>
+        <button type="button" class="chip" data-filter="verified" aria-pressed="false">🏅 Vérifié en fauteuil</button>
+        <button type="button" class="chip" data-filter="favorites" aria-pressed="false">⭐ Favoris</button>
+      </div>
+
+      <p id="events-count" class="count" aria-live="polite"></p>
+      <div id="events-list" class="grid" aria-busy="false"></div>
+    </section>
+
+    <!-- ============ ONGLET 2 : BALADES ============ -->
+    <section id="panel-balades" class="panel" role="tabpanel" aria-labelledby="tab-balades" hidden>
+      <div class="panel-head">
+        <p class="kicker">Balades &amp; nature</p>
+        <h1 class="title">Rouler au <span class="accent">grand air</span></h1>
+      </div>
+
+      <fieldset class="segmented equip" aria-describedby="equip-help">
+        <legend class="sr-only">Mon équipement</legend>
+        <input type="radio" name="equip" id="eq-all" value="all" checked>
+        <label for="eq-all">Toutes</label>
+        <input type="radio" name="equip" id="eq-manuel" value="manuel">
+        <label for="eq-manuel">♿ Manuel seul</label>
+        <input type="radio" name="equip" id="eq-assist" value="assist">
+        <label for="eq-assist">🦾 + 3e roue / assistance</label>
+        <input type="radio" name="equip" id="eq-elec" value="elec">
+        <label for="eq-elec">⚡ Électrique / TT</label>
+      </fieldset>
+      <p id="equip-help" class="help">
+        Manuel seul : pente &lt; 4 %, enrobé lisse · 3e roue / assistance : stabilisé compact accepté · Électrique : tout-terrain léger.
+      </p>
+
+      <div class="toolbar">
+        <div class="segmented view-toggle" role="group" aria-label="Affichage">
+          <button type="button" id="view-list" aria-pressed="true">☰ Liste</button>
+          <button type="button" id="view-map" aria-pressed="false">🗺️ Carte</button>
+        </div>
+        <button type="button" class="chip" id="walk-fav-filter" aria-pressed="false">⭐ Favoris</button>
+      </div>
+
+      <p id="walks-count" class="count" aria-live="polite"></p>
+      <div id="walks-list" class="grid"></div>
+      <div id="walks-map" class="map" hidden role="region" aria-label="Carte des balades"></div>
+    </section>
+
+    <!-- ============ ONGLET 3 : PROPOSER / VÉRIFIER ============ -->
+    <section id="panel-proposer" class="panel" role="tabpanel" aria-labelledby="tab-proposer" hidden>
+      <div class="panel-head">
+        <p class="kicker">Communauté</p>
+        <h1 class="title">Proposer <span class="accent">/</span> Vérifier</h1>
+      </div>
+
+      <div class="segmented" role="group" aria-label="Action">
+        <button type="button" id="mode-add" aria-pressed="true">➕ Ajouter</button>
+        <button type="button" id="mode-verify" aria-pressed="false">✅ Vérifier une fiche</button>
+      </div>
+
+      <!-- Formulaire d'ajout -->
+      <form id="add-form" class="form" novalidate>
+        <div id="form-errors" class="form-errors" role="alert" tabindex="-1" hidden></div>
+
+        <fieldset class="segmented">
+          <legend class="label">Je propose</legend>
+          <input type="radio" name="kind" id="kind-event" value="event" checked>
+          <label for="kind-event">🎉 Une sortie</label>
+          <input type="radio" name="kind" id="kind-walk" value="walk">
+          <label for="kind-walk">🌲 Une balade</label>
+        </fieldset>
+
+        <div class="field">
+          <label for="f-title" class="label">Nom <span aria-hidden="true">*</span></label>
+          <input id="f-title" name="title" required maxlength="120" autocomplete="off">
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="f-city" class="label">Ville <span aria-hidden="true">*</span></label>
+            <input id="f-city" name="city" required maxlength="80" autocomplete="address-level2">
+          </div>
+          <div class="field">
+            <label for="f-venue" class="label">Lieu / point de départ</label>
+            <input id="f-venue" name="venue" maxlength="120" placeholder="Ex : Le Chabada">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-address" class="label">Adresse</label>
+          <div class="input-with-btn">
+            <input id="f-address" name="address" maxlength="200" aria-describedby="coords-status" autocomplete="street-address">
+            <button type="button" id="f-geo" class="btn btn-ghost">📍 Ma position</button>
+          </div>
+          <p id="coords-status" class="help">La position sert au bouton « Y aller avec GPS PMR ». Sans position, l'adresse sera géolocalisée à l'envoi.</p>
+          <input type="hidden" name="lat"><input type="hidden" name="lon">
+        </div>
+
+        <!-- Champs spécifiques : sortie -->
+        <div id="event-fields">
+          <div class="field-row">
+            <div class="field">
+              <label for="f-date" class="label">Date et heure <span aria-hidden="true">*</span></label>
+              <input id="f-date" name="date" type="datetime-local">
+            </div>
+            <div class="field">
+              <label for="f-category" class="label">Catégorie</label>
+              <select id="f-category" name="category">
+                <option value="concert">🎸 Concert</option>
+                <option value="soiree">🪩 Soirée</option>
+                <option value="festival">🎪 Festival</option>
+                <option value="expo">🖼️ Expo</option>
+                <option value="sport">⚽ Sport</option>
+                <option value="spectacle">🎭 Spectacle</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="f-price" class="label">Tarif</label>
+              <input id="f-price" name="price" maxlength="60" placeholder="Ex : 12 € / Gratuit">
+            </div>
+            <div class="field">
+              <label for="f-ticket" class="label">Lien billetterie PMR</label>
+              <input id="f-ticket" name="ticket" type="url" inputmode="url" placeholder="https://">
+            </div>
+          </div>
+
+          <fieldset class="field radios">
+            <legend class="label">👁 Visibilité scène / plateforme PMR</legend>
+            <label><input type="radio" name="stage" value="oui"> Oui</label>
+            <label><input type="radio" name="stage" value="non"> Non</label>
+            <label><input type="radio" name="stage" value="averifier" checked> À vérifier</label>
+          </fieldset>
+          <fieldset class="field radios">
+            <legend class="label">🚻 Toilettes PMR ouvertes en soirée</legend>
+            <label><input type="radio" name="toilets" value="oui"> Oui</label>
+            <label><input type="radio" name="toilets" value="non"> Non</label>
+            <label><input type="radio" name="toilets" value="averifier" checked> À vérifier</label>
+          </fieldset>
+          <label class="check"><input type="checkbox" name="companion"> 🤝 Entrée gratuite pour l'accompagnant</label>
+        </div>
+
+        <!-- Champs spécifiques : balade -->
+        <div id="walk-fields" hidden>
+          <div class="field-row">
+            <div class="field">
+              <label for="f-distance" class="label">Distance (km) <span aria-hidden="true">*</span></label>
+              <input id="f-distance" name="distance" type="number" min="0.1" max="100" step="0.1" inputmode="decimal">
+            </div>
+            <div class="field">
+              <label for="f-slope" class="label">Pente max (%) <span aria-hidden="true">*</span></label>
+              <input id="f-slope" name="slope" type="number" min="0" max="30" step="0.5" inputmode="decimal">
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="f-surface" class="label">Revêtement</label>
+              <select id="f-surface" name="surface">
+                <option value="enrobé lisse">Enrobé lisse</option>
+                <option value="stabilisé compact">Stabilisé compact</option>
+                <option value="mixte enrobé / stabilisé">Mixte enrobé / stabilisé</option>
+                <option value="stabilisé / terre">Stabilisé / terre</option>
+                <option value="herbe / chemin">Herbe / chemin</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-level" class="label">Équipement minimum</label>
+              <select id="f-level" name="level">
+                <option value="manuel">♿ Fauteuil manuel seul</option>
+                <option value="assist">🦾 3e roue / assistance</option>
+                <option value="elec">⚡ Électrique / tout-terrain</option>
+              </select>
+            </div>
+          </div>
+          <label class="check"><input type="checkbox" name="benches"> 🪑 Bancs sur le parcours</label>
+          <label class="check"><input type="checkbox" name="wc"> 🚻 Toilettes PMR sur le parcours</label>
+          <div class="field">
+            <label for="f-parking" class="label">🅿️ Place PMR la plus proche du départ</label>
+            <input id="f-parking" name="parking" maxlength="160" placeholder="Ex : 2 places devant l'entrée du parc">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-desc" class="label">Description / conseils</label>
+          <textarea id="f-desc" name="description" rows="3" maxlength="800"></textarea>
+        </div>
+
+        <label class="check"><input type="checkbox" name="tested"> ✅ J'ai testé sur place en fauteuil</label>
+
+        <button type="submit" class="btn btn-primary btn-block">Publier la fiche</button>
+        <p class="help" id="storage-note"></p>
+      </form>
+
+      <!-- Vérifier une fiche -->
+      <div id="verify-view" hidden>
+        <label for="verify-search" class="sr-only">Rechercher une fiche</label>
+        <input id="verify-search" type="search" class="input" placeholder="Rechercher une fiche (nom, lieu…)">
+        <ul id="verify-list" class="verify-list"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ BARRE D'ONGLETS ============ -->
+  <nav class="tabbar" aria-label="Navigation principale">
+    <div role="tablist" aria-label="Sections">
+      <button role="tab" id="tab-sorties" aria-controls="panel-sorties" aria-selected="true" data-tab="sorties">
+        <span class="tab-ico" aria-hidden="true">🎉</span><span>Sorties</span>
+      </button>
+      <button role="tab" id="tab-balades" aria-controls="panel-balades" aria-selected="false" tabindex="-1" data-tab="balades">
+        <span class="tab-ico" aria-hidden="true">🌲</span><span>Balades</span>
+      </button>
+      <button role="tab" id="tab-proposer" aria-controls="panel-proposer" aria-selected="false" tabindex="-1" data-tab="proposer">
+        <span class="tab-ico" aria-hidden="true">➕</span><span>Proposer</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ============ FICHE (dialog modale accessible) ============ -->
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-inner">
+      <div class="sheet-bar">
+        <button type="button" class="icon-btn sheet-close" id="sheet-close" aria-label="Fermer la fiche">✕</button>
+      </div>
+      <div id="sheet-content"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="vendor/leaflet/leaflet.js" defer></script>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

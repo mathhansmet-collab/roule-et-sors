@@ -1,0 +1,27 @@
+# ♿ Roule & Sors
+
+Guide PWA des sorties, soirées, concerts et balades accessibles en fauteuil roulant, avec une passerelle vers **GPS PMR**.
+
+## Mise en ligne sur GitHub Pages
+1. Créez un dépôt (ex. `roule-et-sors`) et déposez **tout le contenu** de ce dossier à la racine (y compris `vendor/` et `icons/`).
+2. Dans le dépôt, allez dans **Settings → Pages → Branch : `main` / `(root)`**, puis cliquez sur **Save**.
+3. Votre site sera disponible à l'adresse `https://<votre-compte>.github.io/roule-et-sors/`.
+
+L'application fonctionne immédiatement en **mode démo** (6 sorties + 3 balades à Angers, avec des données fictives).
+
+## Configuration (en haut de `app.js`)
+| Constante | Rôle |
+|---|---|
+| `OPENAGENDA_API_KEY` | Clé publique OpenAgenda (profil → Paramètres → Clé API) |
+| `OPENAGENDA_AGENDA_UID` | UID de l'agenda à lire (l'API v2 lit agenda par agenda) |
+| `GPS_PMR_URL` | URL de votre app GPS PMR |
+| `SUPABASE_URL` / `SUPABASE_ANON_KEY` | Partage global des fiches (optionnel) |
+| `CONFIRMATIONS_FOR_COMMUNITY_BADGE` | Nombre de confirmations nécessaires pour obtenir le badge « Testé en fauteuil » |
+
+Les événements OpenAgenda sont filtrés avec `accessibility[]=mi`, `city[]=<ville>` et `relative[]=current|upcoming`.
+
+## Supabase (optionnel)
+Exécutez `supabase.sql` dans le SQL Editor de Supabase, puis renseignez les deux constantes. Sans ces réglages, toutes les données restent dans le `localStorage` de l'appareil.
+
+## Mise à jour
+À chaque nouvelle version, incrémentez `VERSION` dans `sw.js` pour que les téléphones récupèrent les nouveaux fichiers.
