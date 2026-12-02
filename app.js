@@ -10,12 +10,17 @@
 
 // Clé API OpenAgenda (gratuite) : openagenda.com → votre profil → « Paramètres » → « Clé API ».
 // Laisser vide = MODE DÉMO (6 événements fictifs autour d'Angers).
-const OPENAGENDA_API_KEY = '';
+const OPENAGENDA_API_KEY = 'oa_pk_LjZOfYgQNxDlbYPZUtRbrBAkSyWJTeWqRDcUGFFpBtqiQKBRWxzyXfmZPIyjftkK';
 
 // L'API OpenAgenda v2 lit les événements AGENDA PAR AGENDA : il faut l'UID de l'agenda.
 // Il apparaît dans l'URL d'export ou dans « Paramètres de l'agenda » (ex : 12345678).
 // Choisissez un agenda qui couvre votre territoire (ville, département, salle…).
-const OPENAGENDA_AGENDA_UID = '';
+const OPENAGENDA_AGENDA_UID = '16676449'; // « Agenda de la Région des Pays de la Loire » (couvre Angers)
+
+// true  = n'afficher QUE les événements que l'organisateur a déclarés accessibles (accessibility[]=mi)
+// false = afficher tout, en signalant « Accessibilité non déclarée » quand l'organisateur n'a rien coché
+//         (recommandé : peu d'organisateurs remplissent ce champ, la liste serait souvent vide)
+const OPENAGENDA_ONLY_DECLARED = false;
 
 const DEFAULT_CITY = 'Angers';
 
@@ -314,7 +319,7 @@ function guessCategory(text) {
   return 'autre';
 }
 
-function mapOpenAgenda(e) {
+function mapOpenAgenda(e, declared = false) {
   const loc = e.location || {};
   const now = Date.now();
   const timings = (e.timings || []).map((t) => ({ begin: new Date(t.begin), end: new Date(t.end) }));
@@ -338,25 +343,38 @@ function mapOpenAgenda(e) {
     // OpenAgenda ne déclare que « accessible moteur » : les critères détaillés restent à vérifier.
     pmr: { stage: 'averifier', toilets: 'averifier', companionFree: /accompagn\w*\s+(gratuit|offert)/i.test(conditions) ? true : null },
     trustBase: 'organisateur',
+    declaredMI: declared,
     seedConfirmations: 0,
     url: e.slug ? `https://openagenda.com/agendas/${OPENAGENDA_AGENDA_UID}/events/${e.slug}` : '',
   };
 }
 
-async function fetchOpenAgenda(city) {
+async function oaQuery(city, onlyMI) {
   const url = new URL(`https://api.openagenda.com/v2/agendas/${encodeURIComponent(OPENAGENDA_AGENDA_UID)}/events`);
   url.searchParams.set('key', OPENAGENDA_API_KEY);
   url.searchParams.append('relative[]', 'current');
   url.searchParams.append('relative[]', 'upcoming');
-  url.searchParams.append('accessibility[]', 'mi'); // mi = handicap moteur
+  if (onlyMI) url.searchParams.append('accessibility[]', 'mi'); // mi = handicap moteur
   url.searchParams.append('city[]', city);
   url.searchParams.set('monolingual', 'fr');
   url.searchParams.set('detailed', '1');
   url.searchParams.set('size', '100');
   const res = await fetch(url);
   if (!res.ok) throw new Error(`OpenAgenda HTTP ${res.status}`);
-  const json = await res.json();
-  return (json.events || []).map(mapOpenAgenda);
+  return (await res.json()).events || [];
+}
+
+async function fetchOpenAgenda(city) {
+  // 1 requête filtrée « mi » pour savoir quels événements sont DÉCLARÉS accessibles,
+  // 1 requête complète (sauf si OPENAGENDA_ONLY_DECLARED) pour le reste.
+  const [mi, all] = await Promise.all([
+    oaQuery(city, true),
+    OPENAGENDA_ONLY_DECLARED ? Promise.resolve([]) : oaQuery(city, false),
+  ]);
+  const miIds = new Set(mi.map((e) => e.uid));
+  const byId = new Map();
+  for (const e of [...mi, ...all]) if (!byId.has(e.uid)) byId.set(e.uid, mapOpenAgenda(e, miIds.has(e.uid)));
+  return [...byId.values()];
 }
 
 /* ---------------------------------------------------------------------
@@ -407,6 +425,14 @@ function trustBadge(item) {
   return trustOf(item) === 'communaute'
     ? `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`
     : `<span class="badge info"><span aria-hidden="true">📝</span> Déclaré par l'organisateur</span>`;
+}
+
+// Pour OpenAgenda : l'organisateur a-t-il coché « accessible handicap moteur » ?
+function miBadge(e) {
+  if (e.source !== 'openagenda') return '';
+  return e.declaredMI
+    ? `<li><span class="badge ok"><span aria-hidden="true">♿</span> Accès fauteuil déclaré</span></li>`
+    : `<li><span class="badge warn"><span aria-hidden="true">♿</span> Accessibilité non déclarée</span></li>`;
 }
 
 function companionBadge(v) {
@@ -460,6 +486,7 @@ function eventCard(e) {
       <p class="card-meta">📍 ${esc(e.venue || e.city)} · ${esc(fmtTime.format(e.start))}</p>
       <ul class="badges" aria-label="Accessibilité">
         <li>${trustBadge(e)}</li>
+        ${miBadge(e)}
         <li><span class="badge ${TRI[e.pmr?.stage]?.cls || 'warn'}">👁 Scène : ${esc((TRI[e.pmr?.stage] || TRI.averifier).txt)}</span></li>
         <li><span class="badge ${TRI[e.pmr?.toilets]?.cls || 'warn'}">🚻 WC PMR : ${esc((TRI[e.pmr?.toilets] || TRI.averifier).txt)}</span></li>
         ${e.pmr?.companionFree === true ? `<li>${companionBadge(true)}</li>` : ''}
@@ -473,14 +500,19 @@ function renderEvents() {
   $('#events-list').innerHTML = list.length
     ? list.map(eventCard).join('')
     : `<div class="empty"><b aria-hidden="true">🔍</b>Aucune sortie ne correspond.<br>Essayez d'enlever un filtre ou de proposer un événement dans l'onglet « Proposer ».</div>`;
-  $('#events-count').textContent = `${list.length} sortie${list.length > 1 ? 's' : ''} accessible${list.length > 1 ? 's' : ''}`;
+  const pl = list.length > 1 ? 's' : '';
+  $('#events-count').textContent = state.mode === 'openagenda' && !OPENAGENDA_ONLY_DECLARED
+    ? `${list.length} sortie${pl} · ${list.filter((e) => e.declaredMI || e.source !== 'openagenda').length} avec accès fauteuil déclaré ou vérifié`
+    : `${list.length} sortie${pl} accessible${pl}`;
 }
 
 function renderBanner(extra = '') {
   const b = $('#source-banner');
   b.classList.toggle('warn', state.mode !== 'openagenda');
   if (state.mode === 'openagenda') {
-    b.innerHTML = `<span aria-hidden="true">📡</span><span>Événements <strong>OpenAgenda</strong> marqués accessibles (handicap moteur) + fiches de la communauté.${extra}</span>`;
+    b.innerHTML = OPENAGENDA_ONLY_DECLARED
+      ? `<span aria-hidden="true">📡</span><span>Événements <strong>OpenAgenda</strong> déclarés accessibles (handicap moteur) + fiches de la communauté.${extra}</span>`
+      : `<span aria-hidden="true">📡</span><span>Événements <strong>OpenAgenda</strong> + fiches de la communauté. Les badges « ♿ » indiquent si l'organisateur a déclaré l'accès fauteuil : vérifiez puis confirmez sur place !${extra}</span>`;
   } else if (state.mode === 'error') {
     b.innerHTML = `<span aria-hidden="true">⚠️</span><span>OpenAgenda ne répond pas : affichage des données de démonstration.${extra}</span>`;
   } else {
@@ -684,6 +716,7 @@ function eventSheet(e) {
     <section class="sheet-section" aria-labelledby="truth-h">
       <h3 id="truth-h">♿ Fiche Vérité PMR</h3>
       <dl class="truth">
+        ${e.source === 'openagenda' ? `<div class="truth-row"><dt>♿ Accès fauteuil (organisateur)</dt><dd>${triBadge(e.declaredMI ? 'oui' : 'averifier')}</dd></div>` : ''}
         <div class="truth-row"><dt>👁 Visibilité scène / plateforme PMR</dt><dd>${triBadge(e.pmr?.stage)}</dd></div>
         <div class="truth-row"><dt>🚻 Toilettes PMR ouvertes en soirée</dt><dd>${triBadge(e.pmr?.toilets)}</dd></div>
         <div class="truth-row"><dt>🎟 Tarif &amp; accompagnant</dt><dd>${companionBadge(e.pmr?.companionFree)}</dd></div>
