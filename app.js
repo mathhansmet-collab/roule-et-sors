@@ -38,33 +38,21 @@ const CONFIRMATIONS_FOR_COMMUNITY_BADGE = 1;
 /* ---------------------------------------------------------------------
    2. PASSERELLE GPS PMR
    ---------------------------------------------------------------------
-   Lien ouvert : GPS_PMR_URL?dest=LAT,LON&label=NOM_DU_LIEU
+   Lien ouvert : GPS_PMR_URL?i=LAT,LON&n=NOM_DU_LIEU
 
-   ► Côté GPS PMR (app web MapLibre/Valhalla), au chargement de la page :
-
-     const p = new URLSearchParams(location.search);
-     const dest = p.get('dest');                         // "47.4712,-0.5518"
-     if (dest) {
-       const [lat, lon] = dest.split(',').map(Number);
-       if (Number.isFinite(lat) && Number.isFinite(lon)
-           && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-         const label = (p.get('label') || 'Destination').slice(0, 120); // afficher en textContent, jamais innerHTML
-         map.once('load', () => {
-           map.flyTo({ center: [lon, lat], zoom: 16 });     // ⚠ MapLibre = [lon, lat]
-           setDestination({ lat, lon, label });             // votre fonction existante → calcul d'itinéraire Valhalla
-         });
-         history.replaceState(null, '', location.pathname); // évite de relancer au rechargement
-       }
-     }
-
-   ► Version Capacitor (appli installée) : un lien https ouvre le navigateur, pas l'appli,
-     sauf si vous configurez les Universal Links (iOS) / App Links (Android). Dans ce cas :
-       import { App } from '@capacitor/app';
-       App.addListener('appUrlOpen', ({ url }) => { const p = new URL(url).searchParams; ...même code... });
+   C'est le format de « trajet partagé » que GPS PMR comprend déjà
+   (fonction pmrHandleSharedLink() dans index.html de GPS_PMR) :
+     - au chargement de la carte, GPS PMR lit ?i= et ?n=,
+     - vérifie les coordonnées, nettoie l'URL (history.replaceState),
+     - ouvre l'onglet Carte et lance routeTo(lat, lon, nom) depuis la position
+       de l'utilisateur, avec SES réglages fauteuil (profil, entrée PMR mémorisée…).
+   Aucune modification n'est donc nécessaire côté GPS PMR.
+   Limites imposées par GPS PMR : 5 décimales suffisent, nom tronqué à 60 caractères.
    --------------------------------------------------------------------- */
 function gpsUrl(lat, lon, label) {
   const sep = GPS_PMR_URL.includes('?') ? '&' : '?';
-  return `${GPS_PMR_URL}${sep}dest=${(+lat).toFixed(6)},${(+lon).toFixed(6)}&label=${encodeURIComponent(label)}`;
+  const name = String(label || 'Destination').slice(0, 60);
+  return `${GPS_PMR_URL}${sep}i=${(+lat).toFixed(5)},${(+lon).toFixed(5)}&n=${encodeURIComponent(name)}`;
 }
 
 /* ---------------------------------------------------------------------
