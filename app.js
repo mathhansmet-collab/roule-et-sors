@@ -21,11 +21,17 @@ const OPENAGENDA_AGENDA_UIDS = [
   '19009844', // Angers Nantes Opéra
   '15841399', // Domaine national du château d'Angers (expos)
   '29592741', // Le Chabada (vide pour l'instant, lu au cas où la salle publie)
+  '72884031', // Agenda Culture et Patrimoine de la Région des Pays de la Loire
 ];
 const OPENAGENDA_AGENDA_UID = OPENAGENDA_AGENDA_UIDS[0];
 
 // Annuaire « Bars & salles » : OpenStreetMap via l'API Overpass (gratuite, sans clé).
-const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+// Plusieurs serveurs : si l'un est saturé (erreur 502/504 ou trop lent), on essaie le suivant.
+const OVERPASS_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+];
 const PLACES_CACHE_HOURS = 24;
 
 // true  = n'afficher QUE les événements que l'organisateur a déclarés accessibles (accessibility[]=mi)
@@ -708,6 +714,7 @@ const OSM_CAT = {
   music_venue: 'salle', events_venue: 'salle', concert_hall: 'salle', arts_centre: 'salle', exhibition_centre: 'salle',
   theatre: 'scene', cinema: 'scene',
   museum: 'expo', gallery: 'expo',
+  stadium: 'salle', community_centre: 'salle',
 };
 const WHEEL = {
   yes: { cls: 'ok', txt: 'Accès fauteuil', ico: '♿', rank: 0 },
@@ -728,10 +735,40 @@ area["name"="${c}"]["boundary"="administrative"]["admin_level"="8"]->.a;
 out center tags;`;
 }
 
+// Grandes salles souvent situées juste hors des limites communales (Parc des Expos, Amphitéa, Arena Loire, stades) :
+// 2e requête légère, dans un rectangle élargi autour des lieux déjà trouvés.
+function bigVenuesQuery(places) {
+  const lats = places.map((p) => p.lat), lons = places.map((p) => p.lon);
+  const pad = 0.05;
+  const bb = [Math.min(...lats) - pad, Math.min(...lons) - pad, Math.max(...lats) + pad, Math.max(...lons) + pad].map((v) => v.toFixed(4)).join(',');
+  return `[out:json][timeout:20];
+(
+  nwr["building"="exhibition_centre"]["name"](${bb});
+  nwr["amenity"="exhibition_centre"]["name"](${bb});
+  way["leisure"="stadium"]["name"](${bb});
+  way["amenity"="community_centre"]["name"~"Arena",i](${bb});
+);
+out center tags;`;
+}
+
+async function overpassFetch(query, timeoutMs = 20000) {
+  let lastErr;
+  for (const url of OVERPASS_URLS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctrl.signal });
+      if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
+      return await res.json();
+    } catch (err) { lastErr = err; } finally { clearTimeout(timer); }
+  }
+  throw lastErr;
+}
+
 function mapOsm(el) {
   const t = el.tags || {};
   const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
-  const kindTag = t.amenity || t.tourism;
+  const kindTag = t.amenity || t.tourism || (t.leisure === 'stadium' ? 'stadium' : t.building === 'exhibition_centre' ? 'exhibition_centre' : '');
   const street = [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' ');
   return {
     id: `osm-${el.type}-${el.id}`, kind: 'place', source: 'osm',
@@ -749,18 +786,23 @@ function mapOsm(el) {
 }
 
 async function loadPlaces(force = false) {
-  const key = `rs:places:${norm(state.city)}`;
+  const key = `rs:places2:${norm(state.city)}`;
   const cached = ls.get(key, null);
   if (!force && cached && Date.now() - cached.t < PLACES_CACHE_HOURS * 3600e3) {
     state.places = cached.items; state.placesStatus = 'ok'; renderPlaces(); return;
   }
   state.placesStatus = 'loading'; renderPlaces();
   try {
-    const res = await fetch(OVERPASS_URL, { method: 'POST', body: new URLSearchParams({ data: overpassQuery(state.city) }) });
-    if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-    const json = await res.json();
+    const json = await overpassFetch(overpassQuery(state.city), 25000);
+    let elements = json.elements || [];
+    const first = elements.map(mapOsm).filter((p) => Number.isFinite(p.lat));
+    if (first.length) {
+      try {
+        elements = elements.concat((await overpassFetch(bigVenuesQuery(first), 15000)).elements || []);
+      } catch { /* non bloquant */ }
+    }
     const seen = new Set();
-    state.places = (json.elements || []).map(mapOsm)
+    state.places = elements.map(mapOsm)
       .filter((p) => p.title && Number.isFinite(p.lat) && !seen.has(norm(p.title) + p.pcat) && seen.add(norm(p.title) + p.pcat));
     state.placesStatus = 'ok';
     ls.set(key, { t: Date.now(), items: state.places });
