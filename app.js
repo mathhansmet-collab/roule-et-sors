@@ -1069,7 +1069,7 @@ function bind() {
 
 function setupPWA() {
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW', e)));
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch((e) => console.warn('SW', e)));
   }
   let deferred;
   window.addEventListener('beforeinstallprompt', (e) => {
