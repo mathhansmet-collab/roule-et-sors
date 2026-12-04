@@ -927,7 +927,7 @@ function trailItem(rel, ways, center) {
   if (slope != null) level = slopeAdjust(level, slope);
   return {
     id: `trail-${rel.id}`, kind: 'walk', source: 'osm-trail', osmRel: rel.id,
-    title: t.name || (t.ref ? `Sentier ${t.ref}` : `${kindLabel} sans nom`), kindLabel,
+    title: t.name || (t.ref && t.from && t.to ? `${t.ref} : ${t.from} → ${t.to}` : t.ref ? `Sentier ${t.ref}` : t.from && t.to ? `${t.from} → ${t.to}` : t['name:fr'] || t.description?.slice(0, 60) || `${kindLabel} sans nom`), kindLabel,
     emoji: isGreen ? '🚲' : t.route === 'hiking' ? '🥾' : '🚶',
     g: isGreen ? ['#2b9348', '#00b4d8'] : t.route === 'hiking' ? ['#606c38', '#bc6c25'] : ['#0077b6', '#2b9348'],
     city: state.city, lat, lon, near: best?.d ?? 99999,
@@ -947,7 +947,7 @@ function slopeAdjust(level, slope) {
 
 async function loadTrails(force = false) {
   const city = state.city, km = state.trailsRadius;
-  const key = `rs:trails:${norm(city)}:${km}`;
+  const key = `rs:trails2:${norm(city)}:${km}`;
   const cached = ls.get(key, null);
   if (!force && cached && Date.now() - cached.t < TRAIL_CACHE_DAYS * 864e5) {
     state.trails = cached.items.map((w) => { const s = ls.get(`rs:slope:${w.osmRel}`, null); return s != null ? { ...w, slope: Math.round(s), level: slopeAdjust(w.evalLevel, s) } : w; });
