@@ -3,7 +3,7 @@
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
    - APIs (OpenAgenda, Nominatim, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v12';
+const VERSION = 'rs-v13';
 const SHELL = [
   './',
   './index.html',

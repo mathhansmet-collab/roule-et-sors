@@ -15,7 +15,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -50,7 +50,11 @@
 
       <form id="city-form" class="search" role="search">
         <label for="city-input" class="sr-only">Ville</label>
-        <input id="city-input" name="city" type="search" placeholder="Rechercher une ville" autocomplete="address-level2" enterkeyhint="search">
+        <div class="ac">
+          <input id="city-input" name="city" type="search" placeholder="Ville ou code postal (toute la France)" autocomplete="off" enterkeyhint="search"
+            role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="city-sugs" aria-activedescendant="">
+          <ul id="city-sugs" class="ac-list" role="listbox" aria-label="Communes suggérées" hidden></ul>
+        </div>
         <button type="submit" class="btn btn-ghost">Chercher</button>
         <button type="button" id="geo-btn" class="icon-btn" aria-label="Utiliser ma position">
           <span aria-hidden="true">📍</span>
@@ -71,6 +75,18 @@
         <button type="button" class="chip" data-filter="companion" aria-pressed="false">🤝 Gratuit accompagnant</button>
         <button type="button" class="chip" data-filter="verified" aria-pressed="false">🏅 Vérifié en fauteuil</button>
         <button type="button" class="chip" data-filter="favorites" aria-pressed="false">⭐ Favoris</button>
+      </div>
+
+      <div class="chips" role="group" aria-label="Styles de musique">
+        <button type="button" class="chip" data-style="all" aria-pressed="true">🎵 Tous styles</button>
+        <button type="button" class="chip" data-style="rock" aria-pressed="false">🎸 Rock / Indie</button>
+        <button type="button" class="chip" data-style="electro" aria-pressed="false">🎛 Électro / Techno</button>
+        <button type="button" class="chip" data-style="rap" aria-pressed="false">🎤 Rap / Hip-Hop</button>
+        <button type="button" class="chip" data-style="pop" aria-pressed="false">🎶 Pop / Variété</button>
+        <button type="button" class="chip" data-style="jazz" aria-pressed="false">🎷 Jazz / Blues</button>
+        <button type="button" class="chip" data-style="classique" aria-pressed="false">🎻 Classique</button>
+        <button type="button" class="chip" data-style="reggae" aria-pressed="false">🌴 Reggae / Dub</button>
+        <button type="button" class="chip" data-style="metal" aria-pressed="false">🤘 Métal</button>
       </div>
 
       <p id="events-count" class="count" aria-live="polite"></p>
@@ -337,6 +353,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=11" type="module"></script>
+  <script src="app.js?v=13" type="module"></script>
 </body>
 </html>

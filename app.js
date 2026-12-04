@@ -340,6 +340,45 @@ function guessCategory(text) {
   return 'autre';
 }
 
+// ---- Styles musicaux (repris de Sono) ----
+const MUSIC_STYLES = [
+  { id: 'rock', label: 'Rock / Indie' }, { id: 'electro', label: 'Électro / Techno' }, { id: 'rap', label: 'Rap / Hip-Hop' },
+  { id: 'pop', label: 'Pop / Variété' }, { id: 'jazz', label: 'Jazz / Blues' }, { id: 'classique', label: 'Classique' },
+  { id: 'reggae', label: 'Reggae / Dub' }, { id: 'metal', label: 'Métal' },
+];
+function guessStyle(text = '') {
+  const t = text.toLowerCase();
+  if (/metal|métal|hardcore|punk/.test(t)) return 'metal';
+  if (/jazz|blues|soul|swing|gospel/.test(t)) return 'jazz';
+  if (/classi|orchestre|symphon|opéra|opera|baroque|quatuor|philharmon|récital|recital/.test(t)) return 'classique';
+  if (/\brap\b|hip.?hop|r&b|\brnb\b/.test(t)) return 'rap';
+  if (/reggae|\bdub\b|\bska\b/.test(t)) return 'reggae';
+  if (/techno|électro|electro|house|\bdj\b|clubbing|club night|\bedm\b/.test(t)) return 'electro';
+  if (/rock|indie|folk|alternative|grunge/.test(t)) return 'rock';
+  return 'pop';
+}
+const MUSIC_RE = /concert|\blive\b|jazz|blues|\brock\b|\brap\b|hip.?hop|\bdj\b|techno|électro|electro|musique|musical|orchestre|symphon|opéra|opera|chorale|chœur|choeur|récital|recital|reggae|\bdub\b|metal|métal|chanson|fanfare|quatuor|scène ouverte|philharmon/i;
+const isMusic = (title, keywords, desc) => MUSIC_RE.test(`${title} ${keywords}`) || /\bconcerts?\b/i.test(desc);
+
+// ---- Index « ville → agendas OpenAgenda qui y publient de la musique » (415 agendas, 464 villes, généré le 4/12/2026) ----
+const OA_INDEX_URL = 'data/oa-index.json';
+let oaIndexPromise;
+const indexKey = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\s+\d.*$/, '').replace(/['’]/g, ' ').replace(/[^a-z0-9 -]/g, '').trim();
+function loadOaIndex() {
+  oaIndexPromise ??= fetch(OA_INDEX_URL).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  return oaIndexPromise;
+}
+// Agendas propres à la ville : index + agendas dont le nom évoque la ville (hors agendas fixes)
+async function cityAgendas(city) {
+  const [index, found] = await Promise.all([
+    loadOaIndex(),
+    fetch(`https://api.openagenda.com/v2/agendas?key=${OPENAGENDA_API_KEY}&search=${encodeURIComponent(city)}&size=15`).then((r) => r.json()).catch(() => ({})),
+  ]);
+  return [...new Set([...(index[indexKey(city)] || []).map(String), ...(found.agendas || []).map((a) => String(a.uid))])]
+    .filter((u) => !OPENAGENDA_AGENDA_UIDS.includes(u));
+}
+
 function mapOpenAgenda(e, declared = false, agendaUid = OPENAGENDA_AGENDA_UID) {
   const loc = e.location || {};
   const now = Date.now();
@@ -349,10 +388,15 @@ function mapOpenAgenda(e, declared = false, agendaUid = OPENAGENDA_AGENDA_UID) {
   const conditions = tr(e.conditions);
   const reg = (e.registration || []).find((r) => r.type === 'link');
   const img = e.image ? `${e.image.base || ''}${e.image.filename || ''}` : '';
+  const text = `${title} ${tr(e.keywords)} ${tr(e.description)}`;
+  const category = guessCategory(text);
+  const music = isMusic(title, tr(e.keywords), tr(e.description));
   return {
     id: `oa-${e.uid}`,
     source: 'openagenda',
-    category: guessCategory(`${title} ${tr(e.keywords)} ${tr(e.description)}`),
+    category: music && category === 'autre' ? 'concert' : category,
+    style: music || category === 'concert' ? guessStyle(text) : null,
+    cancelled: e.status === 6 || /^\s*annul/i.test(title),
     title,
     start: next.begin, end: next.end,
     venue: loc.name || '', address: loc.address || '', city: loc.city || '',
@@ -396,14 +440,27 @@ async function fetchOpenAgenda(city) {
     ]);
     return { uid, mi, all };
   }));
+  // Agendas de la ville (index national + recherche) : une seule requête chacun ;
+  // on n'en garde que les vraies sorties (concerts, festivals, expos, spectacles, sport, soirées).
+  const extras = await cityAgendas(city).catch(() => []);
+  const extraRes = await Promise.allSettled(extras.map(async (uid) => ({ uid, all: await oaQuery(uid, city, false) })));
+
   const ok = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
-  if (!ok.length) throw new Error('Aucun agenda OpenAgenda joignable');
+  const okExtra = extraRes.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (!ok.length && !okExtra.length) throw new Error('Aucun agenda OpenAgenda joignable');
   const byId = new Map();
   for (const { uid, mi, all } of ok) {
     const miIds = new Set(mi.map((e) => e.uid));
     for (const e of [...mi, ...all]) if (!byId.has(e.uid)) byId.set(e.uid, mapOpenAgenda(e, miIds.has(e.uid), uid));
   }
-  return [...byId.values()];
+  for (const { uid, all } of okExtra) {
+    for (const e of all) {
+      if (byId.has(e.uid)) continue;
+      const ev = mapOpenAgenda(e, e.accessibility?.mi === true, uid);
+      if (ev.category !== 'autre') byId.set(e.uid, ev);
+    }
+  }
+  return [...byId.values()].filter((ev) => !ev.cancelled && !isNaN(ev.start));
 }
 
 /* ---------------------------------------------------------------------
@@ -411,6 +468,7 @@ async function fetchOpenAgenda(city) {
    --------------------------------------------------------------------- */
 const state = {
   city: ls.get('rs:city', DEFAULT_CITY),
+  styles: new Set(), // styles musicaux choisis (vide = tous)
   events: [],
   userItems: [],
   confirmations: {},
@@ -515,6 +573,7 @@ function filteredEvents() {
     if (f === 'companion') list = list.filter((e) => e.pmr?.companionFree === true);
     if (f === 'verified') list = list.filter((e) => trustOf(e) === 'communaute');
   }
+  if (state.styles.size) list = list.filter((e) => state.styles.has(e.style));
   return list.sort((a, b) => a.start - b.start);
 }
 
@@ -530,7 +589,7 @@ function eventCard(e) {
       ${Favs.has(e.id) ? '<span class="card-fav" aria-label="Dans vos favoris">⭐</span>' : ''}
     </div>
     <div class="card-body">
-      <p class="card-cat">${c.emoji} ${esc(c.label)}</p>
+      <p class="card-cat">${c.emoji} ${esc(c.label)}${e.style ? ` · ${esc((MUSIC_STYLES.find((s) => s.id === e.style) || {}).label || '')}` : ''}</p>
       <h2 class="card-title">${esc(e.title)}</h2>
       <p class="card-meta">📍 ${esc(e.venue || e.city)} · ${esc(fmtTime.format(e.start))}</p>
       <ul class="badges" aria-label="Accessibilité">
@@ -611,15 +670,62 @@ async function setCity(city) {
   if (!$('#panel-sorties').hidden) $('#events-count').focus?.();
 }
 
+/* Autocomplétion des communes françaises (geo.api.gouv.fr) : debounce 300 ms, ↑ ↓ Entrée Échap */
+function setupCityAutocomplete() {
+  const input = $('#city-input'), box = $('#city-sugs');
+  let items = [], active = -1, timer, ctrl;
+  const close = () => { box.hidden = true; input.setAttribute('aria-expanded', 'false'); input.setAttribute('aria-activedescendant', ''); active = -1; };
+  const mark = (i) => {
+    active = i;
+    [...box.children].forEach((li, j) => li.setAttribute('aria-selected', String(j === i)));
+    input.setAttribute('aria-activedescendant', i >= 0 ? `city-sug-${i}` : '');
+  };
+  const choose = (c) => { if (!c) return; input.value = c.nom; close(); setCity(c.nom); };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      ctrl?.abort(); ctrl = new AbortController();
+      const url = /^\d{5}$/.test(q)
+        ? `https://geo.api.gouv.fr/communes?codePostal=${q}&fields=nom,codesPostaux,population&limit=6`
+        : `https://geo.api.gouv.fr/communes?nom=${encodeURIComponent(q)}&fields=nom,codesPostaux,population&boost=population&limit=6`;
+      try {
+        items = await (await fetch(url, { signal: ctrl.signal })).json();
+      } catch (err) { if (err.name === 'AbortError') return; items = []; }
+      box.innerHTML = items.length
+        ? items.map((c, i) => `<li id="city-sug-${i}" role="option" aria-selected="false" data-i="${i}"><strong>${esc(c.nom)}</strong><span>${esc((c.codesPostaux || [])[0] || '')}</span></li>`).join('')
+        : '<li class="empty-sug">Aucune commune trouvée</li>';
+      box.hidden = false; input.setAttribute('aria-expanded', 'true'); active = -1;
+    }, 300);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (box.hidden || !items.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); mark((active + 1) % items.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); mark((active - 1 + items.length) % items.length); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(items[active]); }
+    else if (e.key === 'Escape') close();
+  });
+  box.addEventListener('mousedown', (e) => { const li = e.target.closest('[data-i]'); if (li) { e.preventDefault(); choose(items[+li.dataset.i]); } });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+  $('#city-form').addEventListener('submit', close);
+}
+
 async function geolocateCity() {
   if (!('geolocation' in navigator)) return toast('Géolocalisation indisponible sur cet appareil');
   toast('Recherche de votre position…');
   navigator.geolocation.getCurrentPosition(async ({ coords }) => {
     try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=fr&lat=${coords.latitude}&lon=${coords.longitude}`);
-      const j = await r.json();
-      const a = j.address || {};
-      const city = a.city || a.town || a.village || a.municipality;
+      let city = '';
+      try { // Service officiel des communes françaises
+        const [c] = await (await fetch(`https://geo.api.gouv.fr/communes?lat=${coords.latitude}&lon=${coords.longitude}&fields=nom&limit=1`)).json();
+        city = c?.nom || '';
+      } catch { /* hors France ou indisponible */ }
+      if (!city) {
+        const j = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=fr&lat=${coords.latitude}&lon=${coords.longitude}`)).json();
+        const a = j.address || {};
+        city = a.city || a.town || a.village || a.municipality || '';
+      }
       if (city) { $('#city-input').value = city; await setCity(city); toast(`📍 ${city}`); }
       else toast('Ville introuvable pour cette position');
     } catch { toast('Impossible de trouver la ville'); }
@@ -1419,6 +1525,16 @@ function bind() {
   $('#p-fav').addEventListener('click', (e) => { state.pFav = !state.pFav; e.currentTarget.setAttribute('aria-pressed', String(state.pFav)); renderPlaces(); });
   $('#pview-list').addEventListener('click', () => setPlacesView('list'));
   $('#pview-map').addEventListener('click', () => setPlacesView('map'));
+
+  // Styles musicaux (choix multiple ; « Tous styles » remet à zéro)
+  $$('.chip[data-style]').forEach((chip) => chip.addEventListener('click', () => {
+    const id = chip.dataset.style;
+    if (id === 'all') state.styles.clear();
+    else state.styles.has(id) ? state.styles.delete(id) : state.styles.add(id);
+    $$('.chip[data-style]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.style === 'all' ? !state.styles.size : state.styles.has(c.dataset.style))));
+    renderEvents();
+  }));
+  setupCityAutocomplete();
 
   // Filtres sorties
   $$('.chip[data-filter]').forEach((chip) => chip.addEventListener('click', () => {

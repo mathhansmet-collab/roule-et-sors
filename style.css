@@ -452,3 +452,15 @@ main { outline: none; }
 .ask-actions .btn { min-height: 56px; font-size: 1.05rem; }
 [data-theme="contrast"] .ask { border: 3px solid var(--line); }
 @media (prefers-reduced-motion: no-preference) { .ask[open] { animation: up .2s ease; } }
+
+/* ---------- Autocomplétion des communes ---------- */
+.ac { position: relative; flex: 1; min-width: 0; }
+.ac input { width: 100%; }
+.ac-list {
+  position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); margin: 0; padding: 6px; list-style: none;
+  background: var(--bg-elev); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+}
+.ac-list li { display: flex; justify-content: space-between; gap: 12px; padding: 12px; border-radius: 10px; cursor: pointer; min-height: 44px; }
+.ac-list li span { color: var(--text-dim); white-space: nowrap; }
+.ac-list li:hover, .ac-list li[aria-selected="true"] { background: var(--bg-elev-2); outline: 2px solid var(--accent); }
+.ac-list .empty-sug { color: var(--text-dim); cursor: default; }
