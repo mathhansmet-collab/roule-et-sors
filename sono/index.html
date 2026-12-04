@@ -158,7 +158,9 @@ const CONFIG = {
   // 'auto' = sources réelles (Ticketmaster si clé + OpenAgenda), démo seulement si elles ne trouvent rien
   provider: 'auto',            // 'auto' | 'demo' | 'openagenda' | 'ticketmaster'
   OPENAGENDA_KEY: 'oa_pk_LjZOfYgQNxDlbYPZUtRbrBAkSyWJTeWqRDcUGFFpBtqiQKBRWxzyXfmZPIyjftkK', // clé publique (faite pour le web)
-  OPENAGENDA_EXTRA_AGENDAS: ['16676449', '72884031', '19009844'], // agendas régionaux lus en plus (Pays de la Loire, Opéra…)
+  OPENAGENDA_EXTRA_AGENDAS: [], // agendas toujours lus en plus (UID), si besoin
+  // Index « ville → agendas OpenAgenda qui y publient de la musique » (415 agendas, 464 villes), généré le 4/12/2026
+  OPENAGENDA_INDEX_URL: 'oa-index.json',
   TICKETMASTER_KEY: '',        // « Consumer Key » gratuite : developer.ticketmaster.com → My Apps
   DEFAULT_CITY: { nom: 'Paris', code: '75056', codesPostaux: ['75001'], population: 2133111 },
   GEO_API: 'https://geo.api.gouv.fr/communes',
@@ -400,8 +402,15 @@ const Providers = {
     async search(city) {
       const key = CONFIG.OPENAGENDA_KEY;
       const tx = (v) => (v == null ? '' : typeof v === 'string' ? v : v.fr ?? Object.values(v)[0] ?? '');
-      const found = await (await fetch(`https://api.openagenda.com/v2/agendas?key=${key}&search=${encodeURIComponent(city.nom)}&size=20`)).json();
-      const uids = [...new Set([...(found.agendas || []).map((a) => String(a.uid)), ...CONFIG.OPENAGENDA_EXTRA_AGENDAS])];
+      const [found, index] = await Promise.all([
+        fetch(`https://api.openagenda.com/v2/agendas?key=${key}&search=${encodeURIComponent(city.nom)}&size=20`).then((r) => r.json()).catch(() => ({})),
+        loadOaIndex(),
+      ]);
+      const uids = [...new Set([
+        ...(index[indexKey(city.nom)] || []).map(String),         // agendas connus pour publier de la musique dans cette ville
+        ...(found.agendas || []).map((a) => String(a.uid)),        // agendas dont le nom évoque la ville
+        ...CONFIG.OPENAGENDA_EXTRA_AGENDAS,
+      ])];
       const lists = await Promise.allSettled(uids.map(async (uid) => {
         const u = new URL(`https://api.openagenda.com/v2/agendas/${uid}/events`);
         u.searchParams.set('key', key);
@@ -456,6 +465,15 @@ const Providers = {
     },
   },
 };
+
+/* Index ville → agendas (chargé une fois ; absent en ouverture locale du fichier = simple repli) */
+let oaIndexPromise;
+const indexKey = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\s+\d.*$/, '').replace(/['’]/g, ' ').replace(/[^a-z0-9 -]/g, '').trim();
+function loadOaIndex() {
+  oaIndexPromise ??= fetch(CONFIG.OPENAGENDA_INDEX_URL).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  return oaIndexPromise;
+}
 
 /* --- Auto : toutes les sources réelles disponibles, fusionnées ; démo si rien trouvé --- */
 Providers.auto = {
