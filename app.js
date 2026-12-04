@@ -804,7 +804,8 @@ function renderWalks() {
   const ok = n('manuel') + n('assist') + n('elec');
   $('#walks-count').textContent = state.walkFavOnly
     ? `${list.length} favori${list.length > 1 ? 's' : ''}`
-    : `${all.length} sentier${all.length > 1 ? 's' : ''} autour de ${state.city} · ${ok} adapté${ok > 1 ? 's' : ''} au fauteuil (manuel ${n('manuel')} · 3e roue ${n('assist')} · électrique ${n('elec')}) · ${n('inconnu')} à vérifier · ${n('non')} non adapté${n('non') > 1 ? 's' : ''}`
+    : `${all.length} sentier${all.length > 1 ? 's' : ''} autour de ${state.city} · ${ok} adapté${ok > 1 ? 's' : ''} au fauteuil (manuel ${n('manuel')} · 3e roue ${n('assist')} · électrique ${n('elec')})${n('joelette') ? ` · ${n('joelette')} en joëlette` : ''} · ${n('inconnu')} à vérifier · ${n('non')} non adapté${n('non') > 1 ? 's' : ''}`
+      + (all.some((w) => w.source === 'geotrek') ? ` · dont ${all.filter((w) => w.source === 'geotrek').length} vérifié${all.filter((w) => w.source === 'geotrek').length > 1 ? 's' : ''} par un parc 🏛` : '')
       + (list.length !== all.length ? ` — ${list.length} affiché${list.length > 1 ? 's' : ''}` : '');
   if (state.view === 'map') renderWalksMap(list);
 }
@@ -1006,7 +1007,7 @@ async function loadGeotrek(center, km) {
       return {
         id: `gt-${new URL(inst.api).host}-${t.id}`, kind: 'walk', source: 'geotrek', gtApi: inst.api, gtId: t.id,
         producer: inst.producer, portal: inst.portal, kindLabel: 'Rando officielle', emoji: '🏞️', g: ['#1b4332', '#52b788'],
-        title: plain(t.name), city: plain(t.departure) || state.city, lat: g[1], lon: g[0],
+        title: plain(t.name), city: plain(t.departure).length <= 30 && plain(t.departure) ? plain(t.departure) : state.city, departure: plain(t.departure), lat: g[1], lon: g[0],
         near: metres({ lat: g[1], lon: g[0] }, center),
         distance: ((t.length_2d || 0) / 1000).toFixed(1), slope: slopeNum ? Math.round(parseFloat(slopeNum.replace(',', '.'))) : '',
         surface: plain(t.accessibility_covering) || 'Revêtement : voir la fiche', level, evalLevel: level,
@@ -1603,7 +1604,7 @@ function geotrekSheet(w) {
   <div class="sheet-body">
     <p class="kicker">🏞️ Rando officielle · ${esc(w.producer)}</p>
     <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(w.title)}</h2>
-    <p class="sheet-meta">📍 Départ : ${esc(w.city)}</p>
+    <p class="sheet-meta">📍 Départ : ${esc(w.departure || w.city)}</p>
     <ul class="badges"><li><span class="badge ${levelCls(w.level)}">${esc(lvl.label)}</span></li><li>${trustBadge(w)}</li></ul>
 
     ${actionsHtml(w)}
