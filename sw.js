@@ -3,7 +3,7 @@
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
    - APIs (OpenAgenda, Nominatim, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v9';
+const VERSION = 'rs-v10';
 const SHELL = [
   './',
   './index.html',
@@ -61,7 +61,8 @@ self.addEventListener('fetch', (e) => {
   }
 
   // Fichiers de l'app (même origine) : réseau d'abord, cache en secours
-  if (url.origin === self.location.origin) {
+  // (le dossier /sono/ est une autre application : on ne s'en mêle pas)
+  if (url.origin === self.location.origin && !url.pathname.includes('/sono/')) {
     e.respondWith(
       // cache: 'no-cache' = toujours revalider auprès de GitHub Pages (sinon le cache HTTP de 10 min sert l'ancienne version)
       fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))
