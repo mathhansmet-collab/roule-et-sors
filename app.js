@@ -42,7 +42,7 @@ const OPENAGENDA_ONLY_DECLARED = false;
 const DEFAULT_CITY = 'Angers';
 
 // Votre application « GPS PMR — France » (chemin relatif : même site GitHub Pages,
-// https://mathhansmet-collab.github.io/GPS_PMR/ — l'appli s'ouvre dans le même onglet).
+// https://mathhansmet-collab.github.io/GPS_PMR/ — l'appli s'ouvre dans un nouvel onglet).
 const GPS_PMR_URL = '../GPS_PMR/';
 
 // Supabase (optionnel) : laisser vide = tout est stocké localement (localStorage).
@@ -1016,7 +1016,7 @@ function actionsHtml(item) {
   return `
   <div class="actions">
     ${d.ok
-      ? `<a class="btn btn-gps" href="${esc(gpsUrl(d.lat, d.lon, d.name, d.addr))}">🧭 Y aller avec GPS PMR</a>`
+      ? `<a class="btn btn-gps" href="${esc(gpsUrl(d.lat, d.lon, d.name, d.addr))}" target="_blank" rel="noopener">🧭 Y aller avec GPS PMR<span class="sr-only"> (nouvel onglet)</span></a>`
       : `<p class="help">Position inconnue : impossible de lancer le guidage GPS PMR.</p>`}
     <div class="actions-row">
       <button type="button" class="btn btn-ghost" data-act="share">📤 Partager</button>
@@ -1104,7 +1104,7 @@ function walkSheet(w) {
         <div class="truth-row"><dt>🚻 Toilettes PMR sur le trajet</dt><dd>${triBadge(w.wc ? 'oui' : 'non')}</dd></div>
         <div class="truth-row"><dt>🅿️ Place PMR la plus proche</dt><dd>${esc(p.label || 'Non renseignée')}</dd></div>
       </dl>
-      ${p.lat ? `<p><a class="btn btn-ghost btn-block" href="${esc(gpsUrl(p.lat, p.lon, `Parking PMR — ${w.title}`, p.label || w.city))}">🅿️ GPS PMR vers le parking</a></p>` : ''}
+      ${p.lat ? `<p><a class="btn btn-ghost btn-block" href="${esc(gpsUrl(p.lat, p.lon, `Parking PMR — ${w.title}`, p.label || w.city))}" target="_blank" rel="noopener">🅿️ GPS PMR vers le parking<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
       <div id="mini-map" class="map-mini" role="img" aria-label="Carte du parcours ${esc(w.title)}"></div>
       ${confirmHtml(w)}
     </section>
@@ -1118,17 +1118,14 @@ let lastFocus = null;
 /* Modale « Voulez-vous lancer l'itinéraire … dans GPS PMR ? »
    Proposée une fois à l'ouverture d'une fiche géolocalisée (depuis la liste ou la carte).
    Pas proposée : pendant la vérification d'une fiche (onglet Proposer), lors d'un simple
-   rafraîchissement de la fiche, ni au retour depuis GPS PMR (bouton Précédent). */
+   rafraîchissement de la fiche. « Oui » ouvre GPS PMR dans un NOUVEL onglet : la fiche reste ouverte ici. */
 let gpsAskedId = null;
 let gpsAskDest = null;
-const GPS_BACK_KEY = 'rs_gps_back';
 
 function maybeAskGps(item) {
   const d = destFor(item);
   if (!d?.ok || currentTab === 'proposer' || gpsAskedId === item.id) return;
   gpsAskedId = item.id;
-  let back = null; try { back = sessionStorage.getItem(GPS_BACK_KEY); sessionStorage.removeItem(GPS_BACK_KEY); } catch {}
-  if (back === String(item.id)) return;
   gpsAskDest = d;
   $('#gps-ask-name').textContent = d.name;
   const addr = $('#gps-ask-addr');
@@ -1142,9 +1139,12 @@ function maybeAskGps(item) {
 function gpsAskYes() {
   const d = gpsAskDest;
   if (!d) return;
-  try { sessionStorage.setItem(GPS_BACK_KEY, String(currentItem?.id ?? '')); } catch {}
+  const url = gpsUrl(d.lat, d.lon, d.name, d.addr);
   $('#gps-ask').close();
-  location.href = gpsUrl(d.lat, d.lon, d.name, d.addr);
+  // (pas d'option « noopener » ici : avec elle, window.open renvoie toujours null et on ne saurait pas si l'onglet s'est ouvert)
+  const w = window.open(url, '_blank');
+  if (w) { try { w.opener = null; } catch {} } // sécurité équivalente à rel="noopener"
+  else location.href = url; // nouvel onglet bloqué par le navigateur : on ouvre ici plutôt que de ne rien faire
 }
 
 function gpsAskNo() {

@@ -28,5 +28,5 @@ Exécutez `supabase.sql` dans le SQL Editor de Supabase, puis renseignez les deu
 
 ## Passerelle vers GPS PMR
 À l'ouverture d'une fiche géolocalisée (liste ou carte), une modale propose : « Voulez-vous lancer l'itinéraire vers … dans GPS PMR ? ».
-« Oui » ouvre `../GPS_PMR/?dest_lat=…&dest_lon=…&dest_name=…&dest_addr=…` dans le même onglet ; GPS PMR calcule alors l'itinéraire.
+« Oui » ouvre `../GPS_PMR/?dest_lat=…&dest_lon=…&dest_name=…&dest_addr=…` dans un nouvel onglet (la fiche reste ouverte) ; GPS PMR calcule alors l'itinéraire.
 Le bouton ⌂ de l'en-tête ramène au portail https://mathhansmet-collab.github.io/.
