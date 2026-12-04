@@ -120,10 +120,7 @@
     </div>
   </div>
 
-  <div class="mt-4 flex items-start gap-2 text-sm rounded-xl px-4 py-3 border border-amber-400/40 bg-amber-400/10 text-amber-800 dark:text-amber-200" role="note" id="sourceNote">
-    <span aria-hidden="true">●</span>
-    <span><strong>Programmation de démonstration :</strong> les salles des grandes villes sont réelles, mais les concerts, artistes et prix sont générés. Branchez OpenAgenda ou Ticketmaster dans <code>CONFIG</code> pour des données réelles.</span>
-  </div>
+  <div class="mt-4 flex items-start gap-2 text-sm rounded-xl px-4 py-3 card" role="note" id="sourceNote"><span aria-hidden="true">●</span><span>Recherche des concerts…</span></div>
 </section>
 
 <!-- ===================== RÉSULTATS ===================== -->
@@ -133,7 +130,7 @@
 </main>
 
 <footer class="max-w-6xl mx-auto px-4 py-10 text-sm muted border-t line">
-  Communes : <a class="underline" href="https://geo.api.gouv.fr">geo.api.gouv.fr</a> · Données de concerts générées pour la démonstration.
+  Communes : <a class="underline" href="https://geo.api.gouv.fr">geo.api.gouv.fr</a> · Concerts : <a class="underline" href="https://openagenda.com">OpenAgenda</a>, Ticketmaster (si clé configurée), sinon programmation de démonstration.
 </footer>
 
 <!-- ===================== FENÊTRE DÉTAIL ===================== -->
@@ -158,10 +155,11 @@
    1. CONFIGURATION — prête pour une vraie API
    ===================================================================== */
 const CONFIG = {
-  provider: 'demo',            // 'demo' | 'openagenda' | 'ticketmaster'
-  OPENAGENDA_KEY: '',          // clé publique OpenAgenda (oa_pk_…)
-  OPENAGENDA_AGENDA_UID: '',   // UID d'un agenda (l'API v2 lit agenda par agenda)
-  TICKETMASTER_KEY: '',        // clé « Consumer Key » du Discovery API
+  // 'auto' = sources réelles (Ticketmaster si clé + OpenAgenda), démo seulement si elles ne trouvent rien
+  provider: 'auto',            // 'auto' | 'demo' | 'openagenda' | 'ticketmaster'
+  OPENAGENDA_KEY: 'oa_pk_LjZOfYgQNxDlbYPZUtRbrBAkSyWJTeWqRDcUGFFpBtqiQKBRWxzyXfmZPIyjftkK', // clé publique (faite pour le web)
+  OPENAGENDA_EXTRA_AGENDAS: ['16676449', '72884031', '19009844'], // agendas régionaux lus en plus (Pays de la Loire, Opéra…)
+  TICKETMASTER_KEY: '',        // « Consumer Key » gratuite : developer.ticketmaster.com → My Apps
   DEFAULT_CITY: { nom: 'Paris', code: '75056', codesPostaux: ['75001'], population: 2133111 },
   GEO_API: 'https://geo.api.gouv.fr/communes',
 };
@@ -209,7 +207,8 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 const fmtDay = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
 const fmtTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const fmtFull = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-const fmtPrice = (p) => p[1] === 0 ? 'Gratuit' : p[0] === p[1] ? `${p[0]} €` : `${p[0]} – ${p[1]} €`;
+const fmtPrice = (p) => !p ? 'Tarif : voir l\'organisateur' : p[1] === 0 ? 'Gratuit' : p[0] === p[1] ? `${p[0]} €` : `${p[0]} – ${p[1]} €`;
+const MUSIC_RE = /concert|live|jazz|blues|rock|rap|hip.?hop|\bdj\b|techno|électro|electro|musique|musical|orchestre|symphon|opéra|opera|chorale|chœur|choeur|récital|recital|reggae|dub|metal|métal|chanson|fanfare|quatuor|piano|guitare|scène ouverte|festival/i;
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastT); toastT = setTimeout(() => (t.style.opacity = 0), 2400); }
 
@@ -392,25 +391,41 @@ const Providers = {
     },
   },
 
-  /* --- OpenAgenda (v2) : https://developers.openagenda.com --- */
+  /* --- OpenAgenda (v2) : https://developers.openagenda.com ---
+     L'API lit agenda par agenda : on cherche les agendas liés à la ville, plus quelques agendas régionaux,
+     puis on garde les événements musicaux de la commune. */
   openagenda: {
     async search(city) {
-      const u = new URL(`https://api.openagenda.com/v2/agendas/${CONFIG.OPENAGENDA_AGENDA_UID}/events`);
-      u.searchParams.set('key', CONFIG.OPENAGENDA_KEY);
-      u.searchParams.append('relative[]', 'upcoming');
-      u.searchParams.append('city[]', city.nom);
-      u.searchParams.set('monolingual', 'fr');
-      u.searchParams.set('size', '100');
-      const j = await (await fetch(u)).json();
-      const events = (j.events || []).map((e) => {
-        const t = (e.timings || [])[0] || {};
-        const title = typeof e.title === 'string' ? e.title : e.title?.fr || '';
-        return { id: `oa-${e.uid}`, title, artist: '', style: guessStyle(`${title} ${e.keywords?.fr || ''}`),
-          start: new Date(t.begin || e.firstTiming?.begin), venue: e.location?.name || '', venueType: 'smac',
+      const key = CONFIG.OPENAGENDA_KEY;
+      const tx = (v) => (v == null ? '' : typeof v === 'string' ? v : v.fr ?? Object.values(v)[0] ?? '');
+      const found = await (await fetch(`https://api.openagenda.com/v2/agendas?key=${key}&search=${encodeURIComponent(city.nom)}&size=20`)).json();
+      const uids = [...new Set([...(found.agendas || []).map((a) => String(a.uid)), ...CONFIG.OPENAGENDA_EXTRA_AGENDAS])];
+      const lists = await Promise.allSettled(uids.map(async (uid) => {
+        const u = new URL(`https://api.openagenda.com/v2/agendas/${uid}/events`);
+        u.searchParams.set('key', key);
+        u.searchParams.append('relative[]', 'upcoming');
+        u.searchParams.append('relative[]', 'current');
+        u.searchParams.append('city[]', city.nom);
+        u.searchParams.set('monolingual', 'fr');
+        u.searchParams.set('size', '100');
+        const j = await (await fetch(u)).json();
+        return (j.events || []).map((e) => ({ e, uid }));
+      }));
+      const seen = new Set(), now = Date.now(), events = [];
+      lists.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).forEach(({ e, uid }) => {
+        if (seen.has(e.uid)) return; seen.add(e.uid);
+        const title = tx(e.title), text = `${title} ${tx(e.keywords)} ${tx(e.description)}`;
+        if (!MUSIC_RE.test(text)) return; // uniquement la musique
+        const t = (e.timings || []).find((x) => new Date(x.end).getTime() > now) || (e.timings || [])[0] || {};
+        const cond = tx(e.conditions);
+        events.push({ id: `oa-${e.uid}`, title, artist: '', style: guessStyle(text),
+          start: new Date(t.begin || e.firstTiming?.begin), venue: e.location?.name || 'Lieu à préciser', venueType: 'smac',
           address: [e.location?.address, e.location?.city].filter(Boolean).join(', '), city: city.nom,
-          price: /gratuit/i.test(e.conditions?.fr || e.conditions || '') ? [0, 0] : [0, 0], url: '', source: 'openagenda' };
+          price: /gratuit|entrée libre|libre participation/i.test(cond) ? [0, 0] : null,
+          image: e.image ? `${e.image.base || ''}${e.image.filename || ''}` : '',
+          url: e.slug ? `https://openagenda.com/agendas/${uid}/events/${e.slug}` : '', source: 'openagenda' });
       });
-      return { events, venues: venuesFromEvents(events) };
+      return { events: events.filter((e) => !isNaN(e.start)).sort((a, b) => a.start - b.start), venues: venuesFromEvents(events) };
     },
   },
 
@@ -428,14 +443,34 @@ const Providers = {
       const events = (j._embedded?.events || []).map((e) => {
         const v = e._embedded?.venues?.[0] || {};
         const pr = e.priceRanges?.[0];
-        return { id: `tm-${e.id}`, title: e.name, artist: e._embedded?.attractions?.[0]?.name || '',
+        const img = (e.images || []).filter((i) => i.ratio === '16_9').sort((a, b) => a.width - b.width).find((i) => i.width >= 500);
+        return { id: `tm-${e.id}`, title: e.name, image: img?.url || '', artist: e._embedded?.attractions?.[0]?.name || '',
           style: guessStyle(`${e.classifications?.[0]?.genre?.name || ''} ${e.classifications?.[0]?.subGenre?.name || ''}`),
           start: new Date(e.dates?.start?.dateTime || e.dates?.start?.localDate), venue: v.name || '', venueType: 'smac',
           address: [v.address?.line1, v.postalCode, v.city?.name].filter(Boolean).join(', '), city: city.nom,
-          price: pr ? [Math.round(pr.min), Math.round(pr.max)] : [0, 0], url: e.url || '', source: 'ticketmaster' };
+          price: pr ? [Math.round(pr.min), Math.round(pr.max)] : null, url: e.url || '', source: 'ticketmaster' };
       });
       return { events, venues: venuesFromEvents(events) };
     },
+  },
+};
+
+/* --- Auto : toutes les sources réelles disponibles, fusionnées ; démo si rien trouvé --- */
+Providers.auto = {
+  async search(city) {
+    const jobs = [];
+    if (CONFIG.TICKETMASTER_KEY) jobs.push(['Ticketmaster', Providers.ticketmaster.search(city)]);
+    if (CONFIG.OPENAGENDA_KEY) jobs.push(['OpenAgenda', Providers.openagenda.search(city)]);
+    const res = await Promise.allSettled(jobs.map((j) => j[1]));
+    const events = [], sources = [];
+    res.forEach((r, i) => { if (r.status === 'fulfilled' && r.value.events.length) { events.push(...r.value.events); sources.push(jobs[i][0]); } });
+    if (!events.length) return { ...(await Providers.demo.search(city)), sources: [], fallback: true };
+    // Doublons entre sources : même jour + titre proche
+    const seen = new Set();
+    const uniq = events.sort((a, b) => a.start - b.start).filter((e) => {
+      const k = `${e.start.toDateString()}|${norm(e.title).slice(0, 24)}`; if (seen.has(k)) return false; seen.add(k); return true;
+    });
+    return { events: uniq, venues: venuesFromEvents(uniq), sources };
   },
 };
 
@@ -553,7 +588,7 @@ const heart = (on) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="${o
 function eventCard(e) {
   const s = styleOf(e.style), fav = Boolean(state.favs[e.id]);
   return `<article class="ticket card rounded-3xl overflow-hidden flex flex-col hover:-translate-y-1 hover:shadow-2xl hover:shadow-indigo-500/10 transition">
-    <div class="relative">${art(e.style)}
+    <div class="relative">${art(e.style)}${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" class="absolute inset-0 w-full h-full object-cover" onerror="this.remove()">` : ''}
       <div class="absolute top-3 left-3 bg-black/75 text-white rounded-xl px-3 py-1.5 text-center leading-tight">
         <div class="text-xs uppercase">${esc(fmtDay.format(e.start).split(' ')[0])}</div>
         <div class="font-display text-xl font-bold">${e.start.getDate()}</div>
@@ -641,17 +676,30 @@ async function loadCity(city) {
   const token = ++loadToken;
   const provider = Providers[CONFIG.provider] || Providers.demo;
   try {
-    const { events, venues } = await provider.search(city);
+    const { events, venues, sources, fallback } = await provider.search(city);
     if (token !== loadToken) return; // une recherche plus récente a pris le relais
     state.events = events; state.venues = venues;
+    setSourceNote(CONFIG.provider === 'demo' || fallback ? 'demo' : sources, city, fallback);
   } catch (err) {
     console.error(err);
     if (token !== loadToken) return;
     const fallback = await Providers.demo.search(city); // API réelle en panne → démo
     state.events = fallback.events; state.venues = fallback.venues;
+    setSourceNote('demo', city, true);
     toast('Source indisponible : programmation de démonstration');
   }
   state.loading = false; render();
+}
+
+function setSourceNote(src, city, fallback) {
+  const n = $('#sourceNote');
+  if (src === 'demo') {
+    n.className = 'mt-4 flex items-start gap-2 text-sm rounded-xl px-4 py-3 border border-amber-400/40 bg-amber-400/10 text-amber-800 dark:text-amber-200';
+    n.innerHTML = `<span aria-hidden="true">●</span><span><strong>Programmation de démonstration${fallback ? ` : aucun concert trouvé dans les sources réelles pour ${esc(city.nom)}` : ''}.</strong> Les salles des grandes villes sont réelles, mais les concerts, artistes et prix affichés sont générés.${CONFIG.TICKETMASTER_KEY ? '' : ' Ajoutez une clé Ticketmaster dans <code>CONFIG</code> pour couvrir toute la France.'}</span>`;
+  } else {
+    n.className = 'mt-4 flex items-start gap-2 text-sm rounded-xl px-4 py-3 border border-emerald-400/40 bg-emerald-400/10 text-emerald-800 dark:text-emerald-200';
+    n.innerHTML = `<span aria-hidden="true">●</span><span><strong>Concerts réels</strong> issus de ${esc(src.join(' et '))}. Vérifiez horaires et tarifs sur la page de l'événement.</span>`;
+  }
 }
 
 /* =====================================================================
@@ -760,7 +808,7 @@ function openDetail(e) {
       <p class="font-semibold">${esc(fmtPrice(e.price))}${e.source === 'demo' ? ' <span class="muted font-normal text-sm">(prix indicatif)</span>' : ''}</p>
       ${e.source === 'demo' ? '<p class="text-sm rounded-xl px-3 py-2 bg-amber-400/10 border border-amber-400/40">Concert fictif généré pour la démonstration. Consultez le site de la salle pour sa vraie programmation.</p>' : ''}
       <div class="grid grid-cols-2 gap-2 pt-2">
-        ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener" class="h-12 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold grid place-items-center">Billetterie</a>`
+        ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener" class="h-12 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold grid place-items-center">${e.source === 'ticketmaster' ? 'Billetterie' : 'Page de l\'événement'}</a>`
                 : `<a href="${esc(mapUrl)}" target="_blank" rel="noopener" class="h-12 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold grid place-items-center">Itinéraire</a>`}
         <button data-fav="${esc(e.id)}" class="h-12 rounded-xl card font-semibold flex items-center justify-center gap-2 ${fav ? 'text-fuchsia-500' : ''}" aria-pressed="${fav}">${heart(fav)} ${fav ? 'Favori' : 'Favoris'}</button>
         <button id="copyBtn" class="h-12 rounded-xl card font-semibold">Copier les infos</button>
@@ -819,7 +867,6 @@ $('#themeBtn').addEventListener('click', () => applyTheme(document.documentEleme
    12. DÉMARRAGE — une ville est chargée d'office
    ===================================================================== */
 applyTheme(store.get('sono:theme', 'dark'));
-if (CONFIG.provider === 'demo') $('#sourceNote').hidden = false; else $('#sourceNote').hidden = true;
 renderPills(); updateFavCount();
 input.value = state.city.nom;
 loadCity(state.city);
