@@ -346,17 +346,21 @@ const MUSIC_STYLES = [
   { id: 'pop', label: 'Pop / Variété' }, { id: 'jazz', label: 'Jazz / Blues' }, { id: 'classique', label: 'Classique' },
   { id: 'reggae', label: 'Reggae / Dub' }, { id: 'metal', label: 'Métal' },
 ];
-function guessStyle(text = '') {
-  const t = text.toLowerCase();
-  if (/metal|métal|hardcore|punk/.test(t)) return 'metal';
-  if (/jazz|blues|soul|swing|gospel/.test(t)) return 'jazz';
-  if (/classi|orchestre|symphon|opéra|opera|baroque|quatuor|philharmon|récital|recital/.test(t)) return 'classique';
-  if (/\brap\b|hip.?hop|r&b|\brnb\b/.test(t)) return 'rap';
-  if (/reggae|\bdub\b|\bska\b/.test(t)) return 'reggae';
-  if (/techno|électro|electro|house|\bdj\b|clubbing|club night|\bedm\b/.test(t)) return 'electro';
-  if (/rock|indie|folk|alternative|grunge/.test(t)) return 'rock';
-  return 'pop';
-}
+// Ordre important : le premier style qui correspond l'emporte
+const STYLE_RES = [
+  ['metal', /metal|métal|hardcore|punk/],
+  ['jazz', /jazz|blues|soul|swing|gospel/],
+  ['classique', /classi|orchestre|symphon|opéra|opera|baroque|quatuor|philharmon|récital|recital|conservatoire|auditorium/],
+  ['rap', /\brap\b|hip.?hop|r&b|\brnb\b/],
+  ['reggae', /reggae|\bdub\b|\bska\b/],
+  ['electro', /techno|électro|electro|house|\bdj\b|clubbing|club night|\bedm\b/],
+  ['rock', /rock|indie|folk|alternative|grunge/],
+  ['pop', /\bpop\b|variét|chanson|karaok/],
+];
+const matchStyle = (text = '') => { const t = text.toLowerCase(); return (STYLE_RES.find(([, re]) => re.test(t)) || [])[0] || null; };
+const guessStyle = (text = '') => matchStyle(text) || 'pop';
+const styleLabel = (id) => (MUSIC_STYLES.find((s) => s.id === id) || {}).label || '';
+
 const MUSIC_RE = /concert|\blive\b|jazz|blues|\brock\b|\brap\b|hip.?hop|\bdj\b|techno|électro|electro|musique|musical|orchestre|symphon|opéra|opera|chorale|chœur|choeur|récital|recital|reggae|\bdub\b|metal|métal|chanson|fanfare|quatuor|scène ouverte|philharmon/i;
 const isMusic = (title, keywords, desc) => MUSIC_RE.test(`${title} ${keywords}`) || /\bconcerts?\b/i.test(desc);
 
@@ -482,6 +486,7 @@ const state = {
   placesStatus: 'idle', // 'idle' | 'loading' | 'ok' | 'error'
   pcat: 'all',
   pAccess: false,
+  pStyles: new Set(), // styles musicaux choisis dans « Bars & salles » (vide = tous)
   pFav: false,
   pView: 'list',
   placesMap: null,
@@ -657,6 +662,7 @@ async function loadEvents() {
   renderBanner(note);
   list.setAttribute('aria-busy', 'false');
   renderEvents();
+  if (state.places.length) renderPlaces(); // les styles des lieux dépendent de l'agenda
 }
 
 async function setCity(city) {
@@ -903,8 +909,48 @@ function mapOsm(el) {
     wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
     hours: t.opening_hours || '',
     website: safeUrl(t.website || t['contact:website'] || ''),
+    genres: t['music:genre'] || t.genre || t.music || '', // style musical renseigné dans OSM (rare)
     seedConfirmations: 0,
   };
+}
+
+/* ---- Style musical des lieux ----
+   OSM ne le renseigne presque jamais : on le déduit de 4 sources, de la plus sûre à la moins sûre. */
+const CURATED_STYLES = { // salles dont la programmation est connue (Angers)
+  'osm-way-126923035': ['rock', 'electro', 'rap', 'reggae', 'metal'], // Le Chabada (scène de musiques actuelles)
+  'osm-way-557669840': ['rock', 'electro', 'rap'],                     // Studios des Abattoirs (Chabada)
+  'osm-way-126922649': ['classique'],                                  // Grand Théâtre
+  'osm-way-1000278014': ['classique', 'jazz'],                         // Conservatoire à Rayonnement Régional
+  'osm-way-126914066': ['classique', 'pop'],                           // Centre de congrès (ONPL, concerts)
+  'osm-way-85337896': ['pop', 'rap', 'rock'],                          // Amphitéa 4000
+  'osm-way-1095019266': ['pop', 'rap', 'rock', 'electro'],             // Parc des Expositions
+  'osm-way-457854949': ['pop', 'rap', 'rock'],                         // Arena Loire
+};
+const MUSIC_KINDS = new Set(['bar', 'pub', 'biergarten', 'nightclub', 'music_venue', 'concert_hall', 'arts_centre', 'events_venue', 'theatre', 'music_school']);
+const metres = (a, b) => Math.hypot((a.lat - b.lat) * 110540, (a.lon - b.lon) * 111320 * Math.cos(a.lat * Math.PI / 180));
+
+// Renvoie Map(id du lieu → { styles:Set, from:Set }) ; recalculé à chaque rendu (rapide : ~150 lieux × ~400 sorties)
+function placeStyles(places = state.places) {
+  const out = new Map();
+  for (const p of places) {
+    const styles = new Set(), from = new Set();
+    const add = (id, src) => { if (id) { styles.add(id); from.add(src); } };
+    (CURATED_STYLES[p.id] || []).forEach((id) => add(id, 'salle connue'));
+    String(p.genres || '').split(/[;,]/).forEach((g) => add(matchStyle(g), 'OpenStreetMap'));
+    if (MUSIC_KINDS.has(p.osmKind)) add(matchStyle(p.title), 'nom du lieu');
+    if (p.osmKind === 'nightclub') add('electro', 'type de lieu');
+    if (p.osmKind === 'music_school') add('classique', 'type de lieu');
+    const pn = norm(p.title);
+    for (const e of state.events) {
+      if (!e.style) continue;
+      const vn = norm(e.venue || '');
+      const sameName = vn && pn.length > 3 && (vn.includes(pn) || pn.includes(vn));
+      const near = Number.isFinite(+e.lat) && Number.isFinite(p.lat) && metres({ lat: +e.lat, lon: +e.lon }, p) < 25;
+      if (sameName || near) add(e.style, 'concerts à l\'agenda');
+    }
+    out.set(p.id, { styles, from });
+  }
+  return out;
 }
 
 // Instantanés OpenStreetMap livrés avec l'app : affichage immédiat, même si Overpass est saturé.
@@ -992,6 +1038,10 @@ async function loadPlaces(force = false) {
 function filteredPlaces() {
   let list = state.pFav ? Object.values(Favs.all()).filter((f) => kindOf(f) === 'place') : state.places;
   if (state.pcat !== 'all') list = list.filter((p) => p.pcat === state.pcat);
+  if (state.pStyles.size) {
+    const ps = placeStyles(list);
+    list = list.filter((p) => [...ps.get(p.id).styles].some((s) => state.pStyles.has(s)));
+  }
   if (state.pAccess) list = list.filter((p) => p.wheelchair === 'yes' || p.wheelchair === 'limited' || trustOf(p) === 'communaute');
   return [...list].sort((a, b) =>
     (trustOf(b) === 'communaute') - (trustOf(a) === 'communaute')
@@ -999,9 +1049,10 @@ function filteredPlaces() {
     || a.title.localeCompare(b.title, 'fr'));
 }
 
-function placeCard(p) {
+function placeCard(p, st) {
   const c = PCATS[p.pcat] || PCATS.salle;
   const w = wheelOf(p);
+  const styles = [...(st?.styles || [])];
   return `
   <a class="card card-place" href="#place/${encodeURIComponent(p.id)}">
     <div class="place-ico" style="--g1:${c.g[0]};--g2:${c.g[1]}" aria-hidden="true">${c.emoji}</div>
@@ -1009,6 +1060,7 @@ function placeCard(p) {
       <p class="card-cat">${esc(c.label)}${Favs.has(p.id) ? ' · ⭐' : ''}</p>
       <h2 class="card-title">${esc(p.title)}</h2>
       ${p.address ? `<p class="card-meta">📍 ${esc(p.address)}</p>` : ''}
+      ${styles.length ? `<p class="card-meta">🎵 ${esc(styles.map(styleLabel).join(' · '))}</p>` : ''}
       <ul class="badges" aria-label="Accessibilité">
         <li><span class="badge ${w.cls}"><span aria-hidden="true">${w.ico}</span> ${w.txt}</span></li>
         ${p.wc === 'oui' ? '<li><span class="badge ok">🚻 WC PMR</span></li>' : ''}
@@ -1034,9 +1086,10 @@ function renderPlaces() {
   }
   const list = filteredPlaces();
   const shown = list.slice(0, 150);
+  const ps = placeStyles(shown);
   box.innerHTML = list.length
-    ? shown.map(placeCard).join('')
-    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.</div>`;
+    ? shown.map((p) => placeCard(p, ps.get(p.id))).join('')
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.${state.pStyles.size ? '<br>Le style n\'est connu que pour une partie des lieux : essayez un autre style ou « Tous styles ».' : ''}</div>`;
   const acc = list.filter((p) => p.wheelchair === 'yes').length;
   $('#places-count').textContent = `${list.length} lieu${list.length > 1 ? 'x' : ''} · ${acc} déclaré${acc > 1 ? 's' : ''} accessible${acc > 1 ? 's' : ''} en fauteuil${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
   if (state.pView === 'map') renderPlacesMap(list);
@@ -1093,6 +1146,8 @@ function placeSheet(p) {
     <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(p.title)}</h2>
     ${p.address ? `<p class="sheet-meta">📍 ${esc(p.address)}, ${esc(p.city)}</p>` : ''}
     ${p.hours ? `<p class="sheet-meta">🕒 ${esc(p.hours)}</p>` : ''}
+    ${(() => { const st = placeStyles([p]).get(p.id); return st.styles.size
+      ? `<p class="sheet-meta">🎵 ${esc([...st.styles].map(styleLabel).join(' · '))} <span class="help">(d'après : ${esc([...st.from].join(', '))})</span></p>` : ''; })()}
     <ul class="badges">${li(trustBadge(p))}</ul>
 
     ${actionsHtml(p)}
@@ -1519,6 +1574,13 @@ function bind() {
   $$('.chip[data-pcat]').forEach((chip) => chip.addEventListener('click', () => {
     state.pcat = chip.dataset.pcat;
     $$('.chip[data-pcat]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+    renderPlaces();
+  }));
+  $$('.chip[data-pstyle]').forEach((chip) => chip.addEventListener('click', () => {
+    const id = chip.dataset.pstyle;
+    if (id === 'all') state.pStyles.clear();
+    else state.pStyles.has(id) ? state.pStyles.delete(id) : state.pStyles.add(id);
+    $$('.chip[data-pstyle]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.pstyle === 'all' ? !state.pStyles.size : state.pStyles.has(c.dataset.pstyle))));
     renderPlaces();
   }));
   $('#p-access').addEventListener('click', (e) => { state.pAccess = !state.pAccess; e.currentTarget.setAttribute('aria-pressed', String(state.pAccess)); renderPlaces(); });
