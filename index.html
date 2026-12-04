@@ -15,7 +15,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -27,6 +27,9 @@
       <span class="brand-name">Roule <span class="amp">&amp;</span> Sors</span>
     </a>
     <div class="topbar-actions">
+      <a class="icon-btn home-btn" href="../" aria-label="Accueil : retour au portail Déplacements et Sorties PMR" title="Accueil de l'écosystème PMR">
+        <span aria-hidden="true">⌂</span>
+      </a>
       <button id="install-btn" class="icon-btn" type="button" hidden>
         <span aria-hidden="true">⬇️</span><span class="sr-only">Installer l'application</span>
       </button>
@@ -318,9 +321,22 @@
     </div>
   </dialog>
 
+  <!-- ============ PASSERELLE GPS PMR (dialog modale accessible) ============ -->
+  <dialog id="gps-ask" class="ask" aria-labelledby="gps-ask-title" aria-describedby="gps-ask-addr">
+    <div class="ask-inner">
+      <p class="ask-ico" aria-hidden="true">🧭</p>
+      <h2 id="gps-ask-title" class="ask-title">Voulez-vous lancer l'itinéraire vers <span id="gps-ask-name" class="accent"></span> dans GPS PMR ?</h2>
+      <p id="gps-ask-addr" class="help" hidden></p>
+      <div class="ask-actions">
+        <button type="button" class="btn btn-gps" id="gps-ask-yes">Oui, y aller avec GPS PMR</button>
+        <button type="button" class="btn btn-ghost btn-block" id="gps-ask-no">Non, rester sur la fiche</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=9" type="module"></script>
+  <script src="app.js?v=10" type="module"></script>
 </body>
 </html>

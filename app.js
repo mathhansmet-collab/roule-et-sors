@@ -41,8 +41,9 @@ const OPENAGENDA_ONLY_DECLARED = false;
 
 const DEFAULT_CITY = 'Angers';
 
-// Votre application « GPS PMR — France ».
-const GPS_PMR_URL = 'https://mathhansmet-collab.github.io/GPS_PMR/';
+// Votre application « GPS PMR — France » (chemin relatif : même site GitHub Pages,
+// https://mathhansmet-collab.github.io/GPS_PMR/ — l'appli s'ouvre dans le même onglet).
+const GPS_PMR_URL = '../GPS_PMR/';
 
 // Supabase (optionnel) : laisser vide = tout est stocké localement (localStorage).
 // Pour activer le partage global : exécuter supabase.sql dans votre projet, puis renseigner :
@@ -55,21 +56,36 @@ const CONFIRMATIONS_FOR_COMMUNITY_BADGE = 1;
 /* ---------------------------------------------------------------------
    2. PASSERELLE GPS PMR
    ---------------------------------------------------------------------
-   Lien ouvert : GPS_PMR_URL?i=LAT,LON&n=NOM_DU_LIEU
+   Lien ouvert : ../GPS_PMR/?dest_lat=LAT&dest_lon=LON&dest_name=NOM&dest_addr=ADRESSE
 
-   C'est le format de « trajet partagé » que GPS PMR comprend déjà
-   (fonction pmrHandleSharedLink() dans index.html de GPS_PMR) :
-     - au chargement de la carte, GPS PMR lit ?i= et ?n=,
-     - vérifie les coordonnées, nettoie l'URL (history.replaceState),
-     - ouvre l'onglet Carte et lance routeTo(lat, lon, nom) depuis la position
-       de l'utilisateur, avec SES réglages fauteuil (profil, entrée PMR mémorisée…).
-   Aucune modification n'est donc nécessaire côté GPS PMR.
-   Limites imposées par GPS PMR : 5 décimales suffisent, nom tronqué à 60 caractères.
+   Côté GPS PMR, pmrHandleSharedLink() (index.html) lit ces paramètres au
+   chargement de la carte, pré-remplit le champ « Destination », nettoie l'URL
+   puis lance routeTo(lat, lon, nom) depuis la position de l'utilisateur, avec
+   SES réglages fauteuil. (L'ancien format ?i=LAT,LON&n=NOM reste compris.)
+   5 décimales suffisent (~1 m) ; GPS PMR tronque le nom à 60 caractères.
    --------------------------------------------------------------------- */
-function gpsUrl(lat, lon, label) {
+function gpsUrl(lat, lon, name, addr) {
+  const q = new URLSearchParams({
+    dest_lat: (+lat).toFixed(5),
+    dest_lon: (+lon).toFixed(5),
+    dest_name: String(name || 'Destination').slice(0, 80),
+  });
+  if (addr) q.set('dest_addr', String(addr).slice(0, 120));
   const sep = GPS_PMR_URL.includes('?') ? '&' : '?';
-  const name = String(label || 'Destination').slice(0, 60);
-  return `${GPS_PMR_URL}${sep}i=${(+lat).toFixed(5)},${(+lon).toFixed(5)}&n=${encodeURIComponent(name)}`;
+  return `${GPS_PMR_URL}${sep}${q.toString()}`;
+}
+
+// Destination GPS d'une fiche (événement, lieu ou balade) : coordonnées, nom affiché, adresse.
+function destFor(item) {
+  if (!item) return null;
+  const k = kindOf(item);
+  const lat = item.lat, lon = item.lon;
+  const ok = lat !== null && lat !== undefined && lat !== '' && Number.isFinite(+lat) && Number.isFinite(+lon);
+  let name, addr;
+  if (k === 'walk') { name = `Départ : ${item.title}`; addr = item.city || ''; }
+  else if (k === 'place') { name = item.title; addr = [item.address, item.city].filter(Boolean).join(', '); }
+  else { name = item.venue || item.title; addr = [item.address, item.city].filter(Boolean).join(', '); }
+  return { ok, lat, lon, name: name || 'Destination', addr };
 }
 
 /* ---------------------------------------------------------------------
@@ -973,7 +989,7 @@ function placeSheet(p) {
     ${p.hours ? `<p class="sheet-meta">🕒 ${esc(p.hours)}</p>` : ''}
     <ul class="badges">${li(trustBadge(p))}</ul>
 
-    ${actionsHtml(p, p.lat, p.lon, p.title)}
+    ${actionsHtml(p)}
 
     <section class="sheet-section" aria-labelledby="place-h">
       <h3 id="place-h">♿ Fiche Vérité PMR</h3>
@@ -994,13 +1010,13 @@ function placeSheet(p) {
 /* ---------------------------------------------------------------------
    11. FICHES (dialog)
    --------------------------------------------------------------------- */
-function actionsHtml(item, lat, lon, label) {
-  const hasGeo = Number.isFinite(+lat) && Number.isFinite(+lon) && lat !== null && lat !== '';
+function actionsHtml(item) {
+  const d = destFor(item);
   const fav = Favs.has(item.id);
   return `
   <div class="actions">
-    ${hasGeo
-      ? `<a class="btn btn-gps" href="${esc(gpsUrl(lat, lon, label))}" target="_blank" rel="noopener">🧭 Y aller avec GPS PMR<span class="sr-only"> (nouvel onglet)</span></a>`
+    ${d.ok
+      ? `<a class="btn btn-gps" href="${esc(gpsUrl(d.lat, d.lon, d.name, d.addr))}">🧭 Y aller avec GPS PMR</a>`
       : `<p class="help">Position inconnue : impossible de lancer le guidage GPS PMR.</p>`}
     <div class="actions-row">
       <button type="button" class="btn btn-ghost" data-act="share">📤 Partager</button>
@@ -1039,7 +1055,7 @@ function eventSheet(e) {
     <ul class="badges">${li(trustBadge(e))}</ul>
     ${e.source === 'demo' ? '<p class="demo-flag">🧪 Fiche de démonstration : ces informations sont fictives.</p>' : ''}
 
-    ${actionsHtml(e, e.lat, e.lon, e.venue || e.title)}
+    ${actionsHtml(e)}
 
     <section class="sheet-section" aria-labelledby="truth-h">
       <h3 id="truth-h">♿ Fiche Vérité PMR</h3>
@@ -1073,7 +1089,7 @@ function walkSheet(w) {
     </ul>
     ${w.source === 'demo' ? '<p class="demo-flag">🧪 Données indicatives à confirmer sur place (pentes, revêtement, parking).</p>' : ''}
 
-    ${actionsHtml(w, w.lat, w.lon, `Départ : ${w.title}`)}
+    ${actionsHtml(w)}
 
     <section class="sheet-section" aria-labelledby="walk-h">
       <h3 id="walk-h">Le parcours</h3>
@@ -1088,7 +1104,7 @@ function walkSheet(w) {
         <div class="truth-row"><dt>🚻 Toilettes PMR sur le trajet</dt><dd>${triBadge(w.wc ? 'oui' : 'non')}</dd></div>
         <div class="truth-row"><dt>🅿️ Place PMR la plus proche</dt><dd>${esc(p.label || 'Non renseignée')}</dd></div>
       </dl>
-      ${p.lat ? `<p><a class="btn btn-ghost btn-block" href="${esc(gpsUrl(p.lat, p.lon, `Parking PMR — ${w.title}`))}" target="_blank" rel="noopener">🅿️ GPS PMR vers le parking<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
+      ${p.lat ? `<p><a class="btn btn-ghost btn-block" href="${esc(gpsUrl(p.lat, p.lon, `Parking PMR — ${w.title}`, p.label || w.city))}">🅿️ GPS PMR vers le parking</a></p>` : ''}
       <div id="mini-map" class="map-mini" role="img" aria-label="Carte du parcours ${esc(w.title)}"></div>
       ${confirmHtml(w)}
     </section>
@@ -1099,6 +1115,42 @@ function walkSheet(w) {
 let currentItem = null;
 let lastFocus = null;
 
+/* Modale « Voulez-vous lancer l'itinéraire … dans GPS PMR ? »
+   Proposée une fois à l'ouverture d'une fiche géolocalisée (depuis la liste ou la carte).
+   Pas proposée : pendant la vérification d'une fiche (onglet Proposer), lors d'un simple
+   rafraîchissement de la fiche, ni au retour depuis GPS PMR (bouton Précédent). */
+let gpsAskedId = null;
+let gpsAskDest = null;
+const GPS_BACK_KEY = 'rs_gps_back';
+
+function maybeAskGps(item) {
+  const d = destFor(item);
+  if (!d?.ok || currentTab === 'proposer' || gpsAskedId === item.id) return;
+  gpsAskedId = item.id;
+  let back = null; try { back = sessionStorage.getItem(GPS_BACK_KEY); sessionStorage.removeItem(GPS_BACK_KEY); } catch {}
+  if (back === String(item.id)) return;
+  gpsAskDest = d;
+  $('#gps-ask-name').textContent = d.name;
+  const addr = $('#gps-ask-addr');
+  addr.textContent = d.addr && d.addr !== d.name ? `📍 ${d.addr}` : '';
+  addr.hidden = !addr.textContent;
+  const ask = $('#gps-ask');
+  if (!ask.open) ask.showModal();
+  $('#gps-ask-yes').focus();
+}
+
+function gpsAskYes() {
+  const d = gpsAskDest;
+  if (!d) return;
+  try { sessionStorage.setItem(GPS_BACK_KEY, String(currentItem?.id ?? '')); } catch {}
+  $('#gps-ask').close();
+  location.href = gpsUrl(d.lat, d.lon, d.name, d.addr);
+}
+
+function gpsAskNo() {
+  $('#gps-ask').close();
+}
+
 function openSheet(item) {
   if (!item) { toast('Fiche introuvable'); return; }
   currentItem = item;
@@ -1108,6 +1160,7 @@ function openSheet(item) {
   const dlg = $('#sheet');
   if (!dlg.open) { lastFocus = document.activeElement; dlg.showModal(); }
   $('#sheet-title').focus();
+  maybeAskGps(item);
 
   if (isWalk && typeof L !== 'undefined') {
     state.miniMap?.remove();
@@ -1391,10 +1444,18 @@ function bind() {
   $('#sheet-close').addEventListener('click', closeSheet);
   dlg.addEventListener('click', (e) => { if (e.target === dlg) closeSheet(); }); // clic sur le fond
   dlg.addEventListener('close', () => {
+    gpsAskedId = null;
+    if ($('#gps-ask').open) $('#gps-ask').close();
     state.miniMap?.remove(); state.miniMap = null;
     if (/^#(event|walk|place)\//.test(location.hash)) history.replaceState(null, '', `#${currentTab}`);
     lastFocus?.focus?.();
   });
+  // Modale « lancer l'itinéraire dans GPS PMR ? »
+  const ask = $('#gps-ask');
+  $('#gps-ask-yes').addEventListener('click', gpsAskYes);
+  $('#gps-ask-no').addEventListener('click', gpsAskNo);
+  ask.addEventListener('click', (e) => { if (e.target === ask) gpsAskNo(); }); // clic sur le fond = « Non »
+  ask.addEventListener('close', () => { if ($('#sheet').open) $('#sheet-title')?.focus(); }); // Échap = « Non »
   $('#sheet-content').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (b) onSheetAction(b.dataset.act);

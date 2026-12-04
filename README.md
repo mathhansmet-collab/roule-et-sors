@@ -14,7 +14,7 @@ L'application fonctionne immédiatement en **mode démo** (6 sorties + 3 balades
 |---|---|
 | `OPENAGENDA_API_KEY` | Clé publique OpenAgenda (profil → Paramètres → Clé API) |
 | `OPENAGENDA_AGENDA_UID` | UID de l'agenda à lire (l'API v2 lit agenda par agenda) |
-| `GPS_PMR_URL` | URL de votre app GPS PMR |
+| `GPS_PMR_URL` | Chemin de votre app GPS PMR (`../GPS_PMR/`, même site GitHub Pages) |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | Partage global des fiches (optionnel) |
 | `CONFIRMATIONS_FOR_COMMUNITY_BADGE` | Nombre de confirmations nécessaires pour obtenir le badge « Testé en fauteuil » |
 
@@ -25,3 +25,8 @@ Exécutez `supabase.sql` dans le SQL Editor de Supabase, puis renseignez les deu
 
 ## Mise à jour
 À chaque nouvelle version, incrémentez `VERSION` dans `sw.js` pour que les téléphones récupèrent les nouveaux fichiers.
+
+## Passerelle vers GPS PMR
+À l'ouverture d'une fiche géolocalisée (liste ou carte), une modale propose : « Voulez-vous lancer l'itinéraire vers … dans GPS PMR ? ».
+« Oui » ouvre `../GPS_PMR/?dest_lat=…&dest_lon=…&dest_name=…&dest_addr=…` dans le même onglet ; GPS PMR calcule alors l'itinéraire.
+Le bouton ⌂ de l'en-tête ramène au portail https://mathhansmet-collab.github.io/.
