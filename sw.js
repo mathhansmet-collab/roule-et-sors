@@ -3,7 +3,7 @@
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
    - APIs (OpenAgenda, Nominatim, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v8';
+const VERSION = 'rs-v9';
 const SHELL = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const SHELL = [
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './data/lieux-angers.json',
   './vendor/leaflet/leaflet.css',
   './vendor/leaflet/leaflet.js',
   './vendor/leaflet/images/marker-icon.png',

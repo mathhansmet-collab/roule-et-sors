@@ -714,7 +714,7 @@ const OSM_CAT = {
   music_venue: 'salle', events_venue: 'salle', concert_hall: 'salle', arts_centre: 'salle', exhibition_centre: 'salle',
   theatre: 'scene', cinema: 'scene',
   museum: 'expo', gallery: 'expo',
-  stadium: 'salle', community_centre: 'salle',
+  stadium: 'salle', community_centre: 'salle', conference_centre: 'salle', music_school: 'salle',
 };
 const WHEEL = {
   yes: { cls: 'ok', txt: 'Accès fauteuil', ico: '♿', rank: 0 },
@@ -787,8 +787,40 @@ function mapOsm(el) {
 
 // Instantanés OpenStreetMap livrés avec l'app : affichage immédiat, même si Overpass est saturé.
 // Régénérer de temps en temps (voir README) ; ajoutez d'autres villes ici.
-// Exemple : const PLACES_SNAPSHOTS = { angers: 'data/lieux-angers.json' };  (fichier au format de réponse Overpass)
-const PLACES_SNAPSHOTS = {};
+// Fichier : { rows: [[type n/w/r, osmId, genre, nom, lat, lon, fauteuil y/l/n, WC PMR o/n, adresse, site], …] }
+// (ou { elements: [...] } au format de réponse Overpass)
+const PLACES_SNAPSHOTS = { angers: 'data/lieux-angers.json' };
+
+const SNAP_TYPES = { n: 'node', w: 'way', r: 'relation' };
+const SNAP_W = { y: 'yes', l: 'limited', n: 'no' };
+function rowToElement([t, id, genre, name, lat, lon, w, wc, addr, site]) {
+  const tags = { name };
+  if (genre === 'museum' || genre === 'gallery') tags.tourism = genre;
+  else if (genre === 'stadium') tags.leisure = 'stadium';
+  else tags.amenity = genre;
+  if (SNAP_W[w]) tags.wheelchair = SNAP_W[w];
+  if (wc === 'o') tags['toilets:wheelchair'] = 'yes';
+  if (wc === 'n') tags['toilets:wheelchair'] = 'no';
+  if (addr) tags['addr:street'] = addr;
+  if (site) tags.website = `https://${site}`;
+  return { type: SNAP_TYPES[t] || 'node', id, lat, lon, tags };
+}
+
+async function loadSnapshot(city) {
+  const url = PLACES_SNAPSHOTS[norm(city)];
+  if (!url) return [];
+  try {
+    const snap = await (await fetch(url)).json();
+    return placesFromElements(snap.rows ? snap.rows.map(rowToElement) : (snap.elements || []));
+  } catch { return []; }
+}
+
+// Fusionne deux listes de lieux sans doublons (même identifiant OSM ou même nom + catégorie)
+function mergePlaces(primary, extra) {
+  const ids = new Set(primary.map((p) => p.id));
+  const names = new Set(primary.map((p) => norm(p.title) + p.pcat));
+  return [...primary, ...extra.filter((p) => !ids.has(p.id) && !names.has(norm(p.title) + p.pcat))];
+}
 
 function placesFromElements(elements) {
   const seen = new Set();
@@ -804,16 +836,11 @@ async function loadPlaces(force = false) {
     state.places = cached.items; state.placesStatus = 'ok'; renderPlaces(); return;
   }
 
-  // 1) Affichage immédiat : ancien cache, sinon instantané fourni avec l'app
-  let shown = false;
-  if (cached) {
-    state.places = cached.items; shown = true;
-  } else if (PLACES_SNAPSHOTS[norm(city)]) {
-    try {
-      const snap = await (await fetch(PLACES_SNAPSHOTS[norm(city)])).json();
-      state.places = placesFromElements(snap.elements || []); shown = state.places.length > 0;
-    } catch { /* pas d'instantané */ }
-  }
+  // 1) Affichage immédiat : instantané fourni avec l'app (+ ancien cache s'il existe)
+  const snapshot = await loadSnapshot(city);
+  if (state.city !== city) return;
+  state.places = mergePlaces(cached?.items || [], snapshot);
+  const shown = state.places.length > 0;
   state.placesStatus = shown ? 'ok' : 'loading';
   renderPlaces();
 
@@ -827,7 +854,7 @@ async function loadPlaces(force = false) {
         elements = elements.concat((await overpassFetch(bigVenuesQuery(first), 25000)).elements || []);
       } catch { /* non bloquant */ }
     }
-    const fresh = placesFromElements(elements);
+    const fresh = mergePlaces(placesFromElements(elements), snapshot);
     if (fresh.length) ls.set(key, { t: Date.now(), items: fresh });
     if (state.city !== city) return; // l'utilisateur a changé de ville entre-temps
     if (fresh.length || !shown) state.places = fresh;
