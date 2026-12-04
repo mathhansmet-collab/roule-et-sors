@@ -208,7 +208,9 @@ const fmtDay = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeri
 const fmtTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const fmtFull = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 const fmtPrice = (p) => !p ? 'Tarif : voir l\'organisateur' : p[1] === 0 ? 'Gratuit' : p[0] === p[1] ? `${p[0]} €` : `${p[0]} – ${p[1]} €`;
-const MUSIC_RE = /concert|live|jazz|blues|rock|rap|hip.?hop|\bdj\b|techno|électro|electro|musique|musical|orchestre|symphon|opéra|opera|chorale|chœur|choeur|récital|recital|reggae|dub|metal|métal|chanson|fanfare|quatuor|piano|guitare|scène ouverte|festival/i;
+// Musique : mot-clé fort dans le titre ou les mots-clés, ou « concert » dans la description
+const MUSIC_RE = /concert|\blive\b|jazz|blues|\brock\b|\brap\b|hip.?hop|\bdj\b|techno|électro|electro|musique|musical|orchestre|symphon|opéra|opera|chorale|chœur|choeur|récital|recital|reggae|\bdub\b|metal|métal|chanson|fanfare|quatuor|scène ouverte|philharmon/i;
+const isMusic = (title, keywords, desc) => MUSIC_RE.test(`${title} ${keywords}`) || /\bconcerts?\b/i.test(desc);
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastT); toastT = setTimeout(() => (t.style.opacity = 0), 2400); }
 
@@ -415,7 +417,7 @@ const Providers = {
       lists.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).forEach(({ e, uid }) => {
         if (seen.has(e.uid)) return; seen.add(e.uid);
         const title = tx(e.title), text = `${title} ${tx(e.keywords)} ${tx(e.description)}`;
-        if (!MUSIC_RE.test(text)) return; // uniquement la musique
+        if (!isMusic(title, tx(e.keywords), tx(e.description))) return; // uniquement la musique
         const t = (e.timings || []).find((x) => new Date(x.end).getTime() > now) || (e.timings || [])[0] || {};
         const cond = tx(e.conditions);
         events.push({ id: `oa-${e.uid}`, title, artist: '', style: guessStyle(text),
@@ -651,7 +653,7 @@ function render() {
     return;
   }
   const list = filteredEvents();
-  $('#resultCount').innerHTML = `${list.length} concert${list.length > 1 ? 's' : ''} à ${esc(state.city.nom)}`
+  $('#resultCount').innerHTML = `${list.length} ${list.length > 1 ? 'événements musicaux' : 'événement musical'} à ${esc(state.city.nom)}`
     + (state.venueFilter ? ` · ${esc(state.venueFilter)} <button id="clearVenue" class="underline ml-1">tout afficher</button>` : '');
   grid.innerHTML = list.length ? list.map(eventCard).join('') : empty('Aucun concert ne correspond à ces filtres.', true);
 }
