@@ -149,10 +149,11 @@ const LEVELS = {
   manuel: { label: 'Fauteuil manuel seul', short: '♿ Manuel OK', rank: 1 },
   assist: { label: 'Fauteuil + 3e roue / assistance', short: '🦾 3e roue / assistance', rank: 2 },
   elec: { label: 'Électrique / tout-terrain', short: '⚡ Électrique / TT', rank: 3 },
+  joelette: { label: 'Joëlette : fauteuil tout-terrain porté par des accompagnateurs', short: '🦽 Joëlette', rank: 4 },
   inconnu: { label: 'Accessibilité à vérifier (revêtement mal renseigné)', short: '❓ À vérifier', rank: 8 },
   non: { label: 'Non adapté au fauteuil', short: '⛔ Non adapté', rank: 9 },
 };
-const levelCls = (l) => ({ manuel: 'ok', assist: 'info', elec: 'warn', inconnu: 'warn', non: 'no' }[l] || 'warn');
+const levelCls = (l) => ({ manuel: 'ok', assist: 'info', elec: 'warn', joelette: 'info', inconnu: 'warn', non: 'no' }[l] || 'warn');
 
 /* ---------------------------------------------------------------------
    4. DONNÉES DE DÉMONSTRATION
@@ -536,6 +537,7 @@ function triBadge(v) { const t = TRI[v] || TRI.averifier; return `<span class="b
 function trustBadge(item, { inSheet = false } = {}) {
   if (trustOf(item) === 'communaute') return `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`;
   // Rien de déclaré (événement OpenAgenda sans critère, lieu OSM) : pas de badge « organisateur » trompeur
+  if (item.source === 'geotrek') return `<span class="badge trust-community"><span aria-hidden="true">🏛</span> Vérifié par ${esc(item.producer)}</span>`;
   if (item.source === 'osm-trail') return `<span class="badge info"><span aria-hidden="true">🤖</span> Évaluation auto (OpenStreetMap)</span>`;
   if ((item.source === 'openagenda' && !item.declaredMI) || item.source === 'osm') {
     return inSheet ? `<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>` : '';
@@ -768,7 +770,7 @@ function walkCard(w) {
       ${Favs.has(w.id) ? '<span class="card-fav" aria-label="Dans vos favoris">⭐</span>' : ''}
     </div>
     <div class="card-body">
-      <p class="card-cat">${w.source === 'osm-trail' ? `${w.emoji} ${esc(w.kindLabel)}` : '🌲 Balade'} · ${esc(w.city)}</p>
+      <p class="card-cat">${w.source === 'osm-trail' || w.source === 'geotrek' ? `${w.emoji} ${esc(w.kindLabel)}` : '🌲 Balade'} · ${esc(w.city)}</p>
       <h2 class="card-title">${esc(w.title)}</h2>
       <p class="card-meta">${w.slope !== undefined && w.slope !== null && w.slope !== '' ? `Pente max ${esc(w.slope)} % · ` : ''}${esc(w.surface)}</p>
       ${w.network ? `<p class="card-meta">${esc(w.network)}</p>` : ''}
@@ -945,18 +947,97 @@ function slopeAdjust(level, slope) {
   return rank[bySlope] > (rank[level] || 0) && rank[level] <= 3 ? bySlope : level;
 }
 
+/* ---------------------------------------------------------------------
+   10-B. GEOTREK — randonnées officielles des parcs et départements
+   Geotrek est l'outil libre des parcs nationaux / régionaux et départements. Leur API publique
+   indique l'accessibilité saisie par les gestionnaires (fauteuil roulant, joëlette, pente, largeur…).
+   Ajoutez une instance ici (adresse de son Geotrek-admin) : elle sera interrogée autour de la ville.
+   --------------------------------------------------------------------- */
+const GEOTREK_INSTANCES = [
+  { api: 'https://geotrek-admin.ecrins-parcnational.fr/api/v2', producer: 'Parc national des Écrins', portal: 'https://destination.ecrins-parcnational.fr' },
+  { api: 'https://geotrek.tourisme-pyrenees-mediterranee.fr/api/v2', producer: 'Pyrénées-Méditerranée Tourisme', portal: 'https://rando.tourisme-pyrenees-mediterranee.fr' },
+  { api: 'https://geotrek-admin.cevennes-parcnational.net/api/v2', producer: 'Parc national des Cévennes', portal: 'https://destination.cevennes-parcnational.fr' },
+  { api: 'https://geotrek.guadeloupe-parcnational.fr/api/v2', producer: 'Parc national de la Guadeloupe', portal: 'https://rando.guadeloupe-parcnational.fr' },
+];
+const GT_FIELDS = 'id,name,departure,length_2d,ascent,max_elevation,duration,departure_geom,accessibilities,accessibility_slope,accessibility_width,accessibility_covering,accessibility_exposure,accessibility_signage,accessibility_advice,description_teaser,pdf,attachments';
+const plain = (html) => { const d = document.createElement('div'); d.innerHTML = String(html || ''); return (d.textContent || '').replace(/\s+/g, ' ').trim(); };
+
+async function geotrekAccessIds(inst) {
+  const key = `rs:gtacc:${inst.api}`;
+  const c = ls.get(key, null); if (c) return c;
+  const j = await (await fetch(`${inst.api}/trek_accessibility/?language=fr`)).json();
+  const ids = { wheel: [], joel: [], th: [] };
+  for (const a of j.results || []) {
+    if (/fauteuil/i.test(a.name)) ids.wheel.push(a.id);
+    else if (/jo[eë]lette/i.test(a.name)) ids.joel.push(a.id);
+    else if (/handicap|pmr/i.test(a.name)) ids.th.push(a.id);
+  }
+  ls.set(key, ids);
+  return ids;
+}
+
+function geotrekLevel(t, ids) {
+  const acc = t.accessibilities || [];
+  const has = (list) => acc.some((a) => list.includes(a));
+  const text = `${plain(t.accessibility_covering)} ${plain(t.accessibility_advice)}`.toLowerCase();
+  if (has(ids.wheel) || has(ids.th)) {
+    if (/tout[- ]terrain|joëlette|joelette/.test(text)) return 'elec';
+    if (/enrob|bitum|goudron|béton|beton|asphalt/.test(text) && !/stabilis|gravier|terre/.test(text)) return 'manuel';
+    return 'assist';
+  }
+  if (has(ids.joel)) return 'joelette';
+  return null;
+}
+
+async function loadGeotrek(center, km) {
+  const dLat = km / 111, dLon = km / (111 * Math.cos(center.lat * Math.PI / 180));
+  const bbox = [center.lon - dLon, center.lat - dLat, center.lon + dLon, center.lat + dLat].map((v) => v.toFixed(4)).join(',');
+  const res = await Promise.allSettled(GEOTREK_INSTANCES.map(async (inst) => {
+    const ids = await geotrekAccessIds(inst);
+    const all = [...ids.wheel, ...ids.joel, ...ids.th];
+    if (!all.length) return [];
+    const url = `${inst.api}/trek/?language=fr&page_size=100&in_bbox=${bbox}&accessibilities=${all.join(',')}&fields=${GT_FIELDS}`;
+    const j = await (await fetch(url)).json();
+    return (j.results || []).map((t) => {
+      const level = geotrekLevel(t, ids);
+      const g = t.departure_geom?.coordinates || t.departure_geom;
+      if (!level || !Array.isArray(g)) return null;
+      const slopeNum = (plain(t.accessibility_slope).match(/(\d+(?:[.,]\d+)?)\s*%/) || [])[1];
+      return {
+        id: `gt-${new URL(inst.api).host}-${t.id}`, kind: 'walk', source: 'geotrek', gtApi: inst.api, gtId: t.id,
+        producer: inst.producer, portal: inst.portal, kindLabel: 'Rando officielle', emoji: '🏞️', g: ['#1b4332', '#52b788'],
+        title: plain(t.name), city: plain(t.departure) || state.city, lat: g[1], lon: g[0],
+        near: metres({ lat: g[1], lon: g[0] }, center),
+        distance: ((t.length_2d || 0) / 1000).toFixed(1), slope: slopeNum ? Math.round(parseFloat(slopeNum.replace(',', '.'))) : '',
+        surface: plain(t.accessibility_covering) || 'Revêtement : voir la fiche', level, evalLevel: level,
+        ascent: t.ascent, duration: t.duration, maxAlt: t.max_elevation,
+        acc: { slope: plain(t.accessibility_slope), width: plain(t.accessibility_width), covering: plain(t.accessibility_covering),
+          exposure: plain(t.accessibility_exposure), signage: plain(t.accessibility_signage), advice: plain(t.accessibility_advice) },
+        description: plain(t.description_teaser), pdf: safeUrl(t.pdf || ''),
+        image: safeUrl(t.attachments?.find((a) => a.type === 'image')?.thumbnail || ''),
+        seedConfirmations: 0,
+      };
+    }).filter(Boolean);
+  }));
+  return res.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+}
+
 async function loadTrails(force = false) {
   const city = state.city, km = state.trailsRadius;
-  const key = `rs:trails2:${norm(city)}:${km}`;
+  const key = `rs:trails3:${norm(city)}:${km}`;
   const cached = ls.get(key, null);
   if (!force && cached && Date.now() - cached.t < TRAIL_CACHE_DAYS * 864e5) {
     state.trails = cached.items.map((w) => { const s = ls.get(`rs:slope:${w.osmRel}`, null); return s != null ? { ...w, slope: Math.round(s), level: slopeAdjust(w.evalLevel, s) } : w; });
     state.trailsStatus = 'ok'; renderWalks(); return;
   }
   state.trails = cached?.items || []; state.trailsStatus = 'loading'; renderWalks();
+  let official = [];
   try {
     const center = await cityCenter(city);
     if (!center) throw new Error('Ville introuvable');
+    // Randos officielles (Geotrek) : rapides, affichées dès qu'elles arrivent
+    official = await loadGeotrek(center, km).catch(() => []);
+    if (official.length && state.city === city) { state.trails = [...official, ...state.trails.filter((t) => t.source !== 'geotrek')]; renderWalks(); }
     const json = await overpassTrails(trailsQuery(center, km));
     const ways = new Map(), rels = [];
     for (const el of json.elements || []) {
@@ -968,13 +1049,14 @@ async function loadTrails(force = false) {
       return local.length ? trailItem(r, local, center) : null;
     }).filter((w) => w && +w.distance >= 0.3);
     if (state.city !== city) return;
-    state.trails = items; state.trailsStatus = 'ok';
-    try { ls.set(key, { t: Date.now(), items }); } catch { /* quota */ }
+    state.trails = [...official, ...items]; state.trailsStatus = 'ok';
+    try { ls.set(key, { t: Date.now(), items: state.trails }); } catch { /* quota */ }
   } catch (err) {
     console.warn('[Sentiers]', err);
     if (state.city !== city) return;
+    if (official.length) state.trails = [...official, ...state.trails.filter((t) => t.source !== 'geotrek')];
     state.trailsStatus = state.trails.length ? 'ok' : 'error';
-    if (state.trails.length) toast('OpenStreetMap saturé : sentiers en cache');
+    if (state.trails.length) toast(official.length ? 'OpenStreetMap saturé : randos officielles seulement' : 'OpenStreetMap saturé : sentiers en cache');
   }
   renderWalks();
 }
@@ -1513,7 +1595,41 @@ function trailSheet(w) {
   </div>`;
 }
 
+function geotrekSheet(w) {
+  const lvl = LEVELS[w.level] || LEVELS.assist;
+  const row = (ico, label, val) => (val ? `<div class="truth-row"><dt>${ico} ${label}</dt><dd>${esc(val)}</dd></div>` : '');
+  return `
+  ${media({ ...w }, 'sheet-hero')}</div>
+  <div class="sheet-body">
+    <p class="kicker">🏞️ Rando officielle · ${esc(w.producer)}</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(w.title)}</h2>
+    <p class="sheet-meta">📍 Départ : ${esc(w.city)}</p>
+    <ul class="badges"><li><span class="badge ${levelCls(w.level)}">${esc(lvl.label)}</span></li><li>${trustBadge(w)}</li></ul>
+
+    ${actionsHtml(w)}
+
+    <section class="sheet-section" aria-labelledby="gt-h">
+      <h3 id="gt-h">Accessibilité (saisie par le gestionnaire)</h3>
+      <div class="stats">
+        <div class="stat"><b>${esc(w.distance)}</b><span>km</span></div>
+        <div class="stat"><b>${w.ascent != null ? `${esc(Math.round(w.ascent))} m` : '—'}</b><span>dénivelé +</span></div>
+        <div class="stat"><b>${w.duration ? `${esc(String(w.duration).replace('.', ','))} h` : '—'}</b><span>durée</span></div>
+      </div>
+      <dl class="truth" style="margin-top:12px">
+        ${row('📐', 'Pente', w.acc?.slope)}${row('↔️', 'Largeur', w.acc?.width)}${row('🛣', 'Revêtement', w.acc?.covering)}
+        ${row('☀️', 'Exposition', w.acc?.exposure)}${row('🪧', 'Signalétique', w.acc?.signage)}${row('💡', 'Conseils', w.acc?.advice)}
+      </dl>
+      <div id="mini-map" class="map-mini" role="img" aria-label="Carte de la randonnée ${esc(w.title)}"></div>
+      ${w.pdf ? `<p><a class="btn btn-ghost btn-block" href="${esc(w.pdf)}" target="_blank" rel="noopener">📄 Fiche officielle (PDF)<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
+      ${confirmHtml(w)}
+    </section>
+    ${w.description ? `<section class="sheet-section"><h3>À savoir</h3><p>${esc(w.description)}</p></section>` : ''}
+    <p class="help">Source : ${esc(w.producer)} (Geotrek). Données publiques réutilisées telles quelles.</p>
+  </div>`;
+}
+
 function walkSheet(w) {
+  if (w.source === 'geotrek') return geotrekSheet(w);
   if (w.source === 'osm-trail') return trailSheet(w);
   const lvl = LEVELS[w.level] || LEVELS.elec;
   const p = w.parking || {};
@@ -1601,7 +1717,22 @@ function openSheet(item) {
   $('#sheet-title').focus();
   maybeAskGps(item);
 
-  if (isWalk && item.source === 'osm-trail' && typeof L !== 'undefined') {
+  if (isWalk && item.source === 'geotrek' && typeof L !== 'undefined') {
+    state.miniMap?.remove();
+    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 14);
+    tileLayer().addTo(state.miniMap);
+    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji), keyboard: false }).bindTooltip('Départ').addTo(state.miniMap);
+    setTimeout(() => state.miniMap?.invalidateSize(), 80);
+    const id = item.id;
+    fetch(`${item.gtApi}/trek/${item.gtId}/?language=fr&format=geojson&fields=id`).then((r) => r.json()).then((f) => {
+      if (currentItem?.id !== id || !state.miniMap) return;
+      const geom = f.geometry || f.features?.[0]?.geometry;
+      const lines = geom?.type === 'MultiLineString' ? geom.coordinates : geom?.type === 'LineString' ? [geom.coordinates] : [];
+      if (!lines.length) return;
+      const layer = L.featureGroup(lines.map((l) => L.polyline(l.map((c) => [c[1], c[0]]), { color: '#d4ff3a', weight: 5 }))).addTo(state.miniMap);
+      state.miniMap.fitBounds(layer.getBounds(), { padding: [16, 16] });
+    }).catch(() => {});
+  } else if (isWalk && item.source === 'osm-trail' && typeof L !== 'undefined') {
     state.miniMap?.remove();
     state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 14);
     tileLayer().addTo(state.miniMap);
