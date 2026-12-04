@@ -464,3 +464,11 @@ main { outline: none; }
 .ac-list li span { color: var(--text-dim); white-space: nowrap; }
 .ac-list li:hover, .ac-list li[aria-selected="true"] { background: var(--bg-elev-2); outline: 2px solid var(--accent); }
 .ac-list .empty-sug { color: var(--text-dim); cursor: default; }
+
+/* ---------- Sentiers ---------- */
+.trails-where { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 4px; }
+.input-sm { min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-elev); }
+.surface-bar { display: flex; height: 14px; border-radius: 8px; overflow: hidden; background: var(--bg-elev-2); border: 1px solid var(--line); }
+.surface-bar .bar { display: block; height: 100%; }
+.surface-bar .paved { background: #2ecc71; } .surface-bar .compact { background: #4ea8ff; }
+.surface-bar .rough { background: #f5a524; } .surface-bar .unknown { background: #8a8a99; }

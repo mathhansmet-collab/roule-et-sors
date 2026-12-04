@@ -149,7 +149,10 @@ const LEVELS = {
   manuel: { label: 'Fauteuil manuel seul', short: '♿ Manuel OK', rank: 1 },
   assist: { label: 'Fauteuil + 3e roue / assistance', short: '🦾 3e roue / assistance', rank: 2 },
   elec: { label: 'Électrique / tout-terrain', short: '⚡ Électrique / TT', rank: 3 },
+  inconnu: { label: 'Accessibilité à vérifier (revêtement mal renseigné)', short: '❓ À vérifier', rank: 8 },
+  non: { label: 'Non adapté au fauteuil', short: '⛔ Non adapté', rank: 9 },
 };
+const levelCls = (l) => ({ manuel: 'ok', assist: 'info', elec: 'warn', inconnu: 'warn', non: 'no' }[l] || 'warn');
 
 /* ---------------------------------------------------------------------
    4. DONNÉES DE DÉMONSTRATION
@@ -478,6 +481,7 @@ const state = {
   confirmations: {},
   filters: new Set(),
   equip: 'all',
+  trails: [], trailsStatus: 'idle', trailsRadius: ls.get('rs:trailsRadius', 10),
   walkFavOnly: false,
   view: 'list',
   mode: 'demo', // 'demo' | 'openagenda' | 'error'
@@ -501,7 +505,7 @@ function trustOf(item) { return confirmCount(item) >= CONFIRMATIONS_FOR_COMMUNIT
 
 function allWalks() {
   const user = state.userItems.filter((i) => i.kind === 'walk');
-  return [...user, ...WALKS];
+  return [...user, ...state.trails];
 }
 // Type d'une fiche : 'event' | 'walk' | 'place'
 function kindOf(item) {
@@ -532,6 +536,7 @@ function triBadge(v) { const t = TRI[v] || TRI.averifier; return `<span class="b
 function trustBadge(item, { inSheet = false } = {}) {
   if (trustOf(item) === 'communaute') return `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`;
   // Rien de déclaré (événement OpenAgenda sans critère, lieu OSM) : pas de badge « organisateur » trompeur
+  if (item.source === 'osm-trail') return `<span class="badge info"><span aria-hidden="true">🤖</span> Évaluation auto (OpenStreetMap)</span>`;
   if ((item.source === 'openagenda' && !item.declaredMI) || item.source === 'osm') {
     return inSheet ? `<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>` : '';
   }
@@ -671,6 +676,8 @@ async function setCity(city) {
   state.city = city.charAt(0).toUpperCase() + city.slice(1);
   ls.set('rs:city', state.city);
   state.places = []; state.placesStatus = 'idle';
+  state.trails = []; state.trailsStatus = 'idle';
+  if (!$('#panel-balades').hidden) loadTrails();
   if (state.sub === 'places') loadPlaces();
   await loadEvents();
   if (!$('#panel-sorties').hidden) $('#events-count').focus?.();
@@ -742,13 +749,13 @@ async function geolocateCity() {
    10. ONGLET BALADES
    --------------------------------------------------------------------- */
 function filteredWalks() {
-  let list = allWalks();
+  let list = state.walkFavOnly ? Object.values(Favs.all()).filter((f) => kindOf(f) === 'walk') : allWalks();
   if (state.equip !== 'all') {
     const max = LEVELS[state.equip].rank;
-    list = list.filter((w) => (LEVELS[w.level]?.rank || 3) <= max);
+    list = list.filter((w) => (LEVELS[w.level]?.rank || 9) <= max);
   }
-  if (state.walkFavOnly) list = list.filter((w) => Favs.has(w.id));
-  return list;
+  // Les plus accessibles d'abord, puis les plus proches
+  return [...list].sort((a, b) => (LEVELS[a.level]?.rank || 9) - (LEVELS[b.level]?.rank || 9) || (a.near ?? 0) - (b.near ?? 0));
 }
 
 function walkCard(w) {
@@ -761,11 +768,13 @@ function walkCard(w) {
       ${Favs.has(w.id) ? '<span class="card-fav" aria-label="Dans vos favoris">⭐</span>' : ''}
     </div>
     <div class="card-body">
-      <p class="card-cat">🌲 Balade · ${esc(w.city)}</p>
+      <p class="card-cat">${w.source === 'osm-trail' ? `${w.emoji} ${esc(w.kindLabel)}` : '🌲 Balade'} · ${esc(w.city)}</p>
       <h2 class="card-title">${esc(w.title)}</h2>
-      <p class="card-meta">Pente max ${esc(w.slope)} % · ${esc(w.surface)}</p>
+      <p class="card-meta">${w.slope !== undefined && w.slope !== null && w.slope !== '' ? `Pente max ${esc(w.slope)} % · ` : ''}${esc(w.surface)}</p>
+      ${w.network ? `<p class="card-meta">${esc(w.network)}</p>` : ''}
       <ul class="badges" aria-label="Accessibilité">
-        <li><span class="badge ${w.level === 'manuel' ? 'ok' : w.level === 'assist' ? 'info' : 'warn'}">${esc(lvl.short)}</span></li>
+        <li><span class="badge ${levelCls(w.level)}">${esc(lvl.short)}</span></li>
+        ${w.steps ? '<li><span class="badge no">🪜 Marches</span></li>' : ''}
         ${w.wc ? '<li><span class="badge ok">🚻 WC PMR</span></li>' : ''}
         ${w.benches ? '<li><span class="badge ok">🪑 Bancs</span></li>' : ''}
         <li>${trustBadge(w)}</li>
@@ -775,12 +784,239 @@ function walkCard(w) {
 }
 
 function renderWalks() {
+  $('#trails-city').textContent = state.city;
+  if (state.trailsStatus === 'loading' && !state.trails.length && !state.walkFavOnly) {
+    $('#walks-list').innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+    $('#walks-count').textContent = `Recherche des sentiers autour de ${state.city}… (OpenStreetMap peut mettre jusqu'à une minute)`;
+    return;
+  }
   const list = filteredWalks();
+  const all = allWalks();
+  const n = (l) => all.filter((w) => w.level === l).length;
   $('#walks-list').innerHTML = list.length
     ? list.map(walkCard).join('')
-    : `<div class="empty"><b aria-hidden="true">🌲</b>Aucune balade pour ce niveau d'équipement.<br>Vous en connaissez une ? Ajoutez-la dans « Proposer ».</div>`;
-  $('#walks-count').textContent = `${list.length} balade${list.length > 1 ? 's' : ''}`;
+    : state.trailsStatus === 'error' && !all.length
+      ? `<div class="empty"><b aria-hidden="true">📡</b>OpenStreetMap est saturé pour le moment.<br><button type="button" class="btn btn-ghost" id="trails-retry">Réessayer</button></div>`
+      : `<div class="empty"><b aria-hidden="true">🌲</b>Aucun sentier pour ce niveau d'équipement dans ce rayon.<br>Élargissez le rayon, ou ajoutez une balade dans « Proposer ».</div>`;
+  $('#trails-retry')?.addEventListener('click', () => loadTrails(true));
+  const ok = n('manuel') + n('assist') + n('elec');
+  $('#walks-count').textContent = state.walkFavOnly
+    ? `${list.length} favori${list.length > 1 ? 's' : ''}`
+    : `${all.length} sentier${all.length > 1 ? 's' : ''} autour de ${state.city} · ${ok} adapté${ok > 1 ? 's' : ''} au fauteuil (manuel ${n('manuel')} · 3e roue ${n('assist')} · électrique ${n('elec')}) · ${n('inconnu')} à vérifier · ${n('non')} non adapté${n('non') > 1 ? 's' : ''}`
+      + (list.length !== all.length ? ` — ${list.length} affiché${list.length > 1 ? 's' : ''}` : '');
   if (state.view === 'map') renderWalksMap(list);
+}
+
+/* ---------------------------------------------------------------------
+   10-A. SENTIERS DE RANDONNÉE — partout en France (OpenStreetMap)
+   Tous les itinéraires balisés (GR, PR, sentiers locaux, voies vertes) autour de la ville choisie.
+   Évaluation fauteuil à partir de chaque tronçon : revêtement, état, marches, difficulté montagne.
+   La pente réelle est calculée à l'ouverture de la fiche (altimétrie IGN).
+   --------------------------------------------------------------------- */
+const TRAIL_CACHE_DAYS = 7;
+const TRAIL_SERVERS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const PAVED = /^(asphalt|concrete|concrete:plates|concrete:lanes|paving_stones|paved|metal|rubber|tartan|wood)$/;
+const COMPACT = /^(compacted|fine_gravel)$/;
+const ROUGH = /^(gravel|unpaved|ground|dirt|earth|grass|sand|mud|pebblestone|rock|stone|sett|cobblestone|unhewn_cobblestone|woodchips|grass_paver|shells)$/;
+const ROADS = /^(residential|tertiary|secondary|primary|unclassified|living_street|service|pedestrian|cycleway)$/;
+
+async function cityCenter(city) {
+  const key = `rs:center:${norm(city)}`;
+  const c = ls.get(key, null); if (c) return c;
+  let pos = null;
+  try {
+    const [r] = await (await fetch(`https://geo.api.gouv.fr/communes?nom=${encodeURIComponent(city)}&fields=nom,centre&boost=population&limit=1`)).json();
+    if (r?.centre?.coordinates) pos = { lat: r.centre.coordinates[1], lon: r.centre.coordinates[0] };
+  } catch { /* hors ligne */ }
+  if (!pos) {
+    const [n] = await (await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=fr&q=${encodeURIComponent(city)}`)).json();
+    if (n) pos = { lat: +n.lat, lon: +n.lon };
+  }
+  if (pos) ls.set(key, pos);
+  return pos;
+}
+
+function trailsQuery({ lat, lon }, km) {
+  const a = `around:${km * 1000},${lat.toFixed(5)},${lon.toFixed(5)}`;
+  return `[out:json][timeout:150];
+(
+  rel(${a})["type"="route"]["route"~"^(hiking|foot|walking)$"];
+  rel(${a})["type"="route"]["route"="bicycle"]["name"~"[Vv]oie [Vv]erte|[Hh]alage|[Cc]oulée [Vv]erte"];
+)->.r;
+.r out body center;
+way(r.r)(${a})->.w;
+.w convert w ::id=id(), ::geom=center(geom()), len=length(), hw=t["highway"], sf=t["surface"], sm=t["smoothness"], wc=t["wheelchair"], inc=t["incline"], sac=t["sac_scale"], tt=t["tracktype"];
+out geom;`;
+}
+
+// Interroge plusieurs serveurs, puis réessaie une fois après une pause (Overpass est souvent saturé)
+async function overpassTrails(query) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const url of TRAIL_SERVERS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 90000);
+      try {
+        const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctrl.signal });
+        const txt = await res.text();
+        if (res.ok && txt.trimStart().startsWith('{')) return JSON.parse(txt);
+      } catch { /* serveur suivant */ } finally { clearTimeout(timer); }
+    }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  throw new Error('Overpass indisponible');
+}
+
+function wayClass(t) {
+  if (t.wc === 'no' || t.hw === 'steps') return 'block';
+  if (/^(bad|very_bad|horrible|very_horrible|impassable)$/.test(t.sm || '')) return 'rough';
+  if (t.sf) { if (PAVED.test(t.sf)) return 'paved'; if (COMPACT.test(t.sf)) return 'compact'; if (ROUGH.test(t.sf)) return 'rough'; }
+  if (t.tt === 'grade1') return 'paved';
+  if (t.tt === 'grade2') return 'compact';
+  if (/grade[345]/.test(t.tt || '')) return 'rough';
+  if (ROADS.test(t.hw || '')) return 'paved';
+  return 'unknown';
+}
+
+function evalTrail(ways) {
+  const by = { paved: 0, compact: 0, rough: 0, unknown: 0 };
+  let tot = 0, steps = 0, mountain = false, road = 0, inclMax = 0;
+  for (const w of ways) {
+    const len = +w.len || 0; tot += len;
+    const c = wayClass(w);
+    if (c === 'block') { steps++; continue; }
+    by[c] += len;
+    if (w.sac && w.sac !== 'hiking') mountain = true;
+    if (/^(primary|secondary|tertiary)$/.test(w.hw || '')) road += len;
+    const inc = parseFloat(String(w.inc || '').replace(',', '.'));
+    if (/%/.test(w.inc || '') && Number.isFinite(inc)) inclMax = Math.max(inclMax, Math.abs(inc));
+  }
+  const sh = (k) => (tot ? by[k] / tot : 0);
+  let level;
+  if (steps || mountain) level = 'non';
+  else if (1 - sh('unknown') < 0.6) level = 'inconnu';
+  else if (sh('paved') >= 0.85 && inclMax <= 6) level = 'manuel';
+  else if (sh('paved') + sh('compact') >= 0.8) level = 'assist';
+  else if (sh('paved') + sh('compact') >= 0.6) level = 'elec';
+  else level = 'non';
+  return { km: tot / 1000, level, shares: { paved: sh('paved'), compact: sh('compact'), rough: sh('rough'), unknown: sh('unknown') }, steps, mountain, road: tot ? road / tot : 0, inclMax };
+}
+
+const pct = (x) => Math.round(x * 100);
+function surfaceSummary(s) {
+  return [[s.paved, 'enrobé'], [s.compact, 'stabilisé'], [s.rough, 'terre / gravier / herbe'], [s.unknown, 'non renseigné']]
+    .filter(([v]) => pct(v) >= 3).map(([v, t]) => `${pct(v)} % ${t}`).join(' · ') || 'revêtement non renseigné';
+}
+
+const NETWORKS = { iwn: 'Itinéraire international', nwn: 'GR — grande randonnée', rwn: 'GR de Pays / itinéraire régional', lwn: 'Sentier local (PR)' };
+function trailItem(rel, ways, center) {
+  const t = rel.tags || {};
+  const ev = evalTrail(ways);
+  // Point d'accès : le tronçon le plus proche du centre-ville
+  let best = null;
+  for (const w of ways) {
+    const g = w.geometry?.coordinates || (w.center ? [w.center.lon, w.center.lat] : null);
+    if (!g) continue;
+    const d = metres({ lat: g[1], lon: g[0] }, center);
+    if (!best || d < best.d) best = { d, lat: g[1], lon: g[0] };
+  }
+  const lat = best?.lat ?? rel.center?.lat, lon = best?.lon ?? rel.center?.lon;
+  const isGreen = t.route === 'bicycle';
+  const kindLabel = isGreen ? 'Voie verte' : t.route === 'hiking' ? 'Randonnée' : 'Promenade';
+  const slope = ls.get(`rs:slope:${rel.id}`, null);
+  let level = ev.level;
+  if (slope != null) level = slopeAdjust(level, slope);
+  return {
+    id: `trail-${rel.id}`, kind: 'walk', source: 'osm-trail', osmRel: rel.id,
+    title: t.name || (t.ref ? `Sentier ${t.ref}` : `${kindLabel} sans nom`), kindLabel,
+    emoji: isGreen ? '🚲' : t.route === 'hiking' ? '🥾' : '🚶',
+    g: isGreen ? ['#2b9348', '#00b4d8'] : t.route === 'hiking' ? ['#606c38', '#bc6c25'] : ['#0077b6', '#2b9348'],
+    city: state.city, lat, lon, near: best?.d ?? 99999,
+    distance: ev.km.toFixed(1), slope: slope != null ? Math.round(slope) : '', surface: surfaceSummary(ev.shares),
+    level, evalLevel: ev.level, ev, steps: ev.steps, network: NETWORKS[t.network] || (t.ref ? `Balisage ${t.ref}` : ''),
+    wcTag: t.wheelchair || '', description: t.description || t.note || '', operator: t.operator || '',
+    totalKm: t.distance || '', seedConfirmations: 0,
+  };
+}
+
+// Pente réelle (IGN) : abaisse le niveau si nécessaire
+function slopeAdjust(level, slope) {
+  const rank = { manuel: 1, assist: 2, elec: 3, inconnu: 8, non: 9 };
+  const bySlope = slope <= 5 ? 'manuel' : slope <= 8 ? 'assist' : slope <= 12 ? 'elec' : 'non';
+  return rank[bySlope] > (rank[level] || 0) && rank[level] <= 3 ? bySlope : level;
+}
+
+async function loadTrails(force = false) {
+  const city = state.city, km = state.trailsRadius;
+  const key = `rs:trails:${norm(city)}:${km}`;
+  const cached = ls.get(key, null);
+  if (!force && cached && Date.now() - cached.t < TRAIL_CACHE_DAYS * 864e5) {
+    state.trails = cached.items.map((w) => { const s = ls.get(`rs:slope:${w.osmRel}`, null); return s != null ? { ...w, slope: Math.round(s), level: slopeAdjust(w.evalLevel, s) } : w; });
+    state.trailsStatus = 'ok'; renderWalks(); return;
+  }
+  state.trails = cached?.items || []; state.trailsStatus = 'loading'; renderWalks();
+  try {
+    const center = await cityCenter(city);
+    if (!center) throw new Error('Ville introuvable');
+    const json = await overpassTrails(trailsQuery(center, km));
+    const ways = new Map(), rels = [];
+    for (const el of json.elements || []) {
+      if (el.type === 'relation') rels.push(el);
+      else ways.set(+(el.id ?? el.tags?.id), { ...el.tags, geometry: el.geometry, center: el.center });
+    }
+    const items = rels.map((r) => {
+      const local = (r.members || []).filter((m) => m.type === 'way' && ways.has(m.ref)).map((m) => ways.get(m.ref));
+      return local.length ? trailItem(r, local, center) : null;
+    }).filter((w) => w && +w.distance >= 0.3);
+    if (state.city !== city) return;
+    state.trails = items; state.trailsStatus = 'ok';
+    try { ls.set(key, { t: Date.now(), items }); } catch { /* quota */ }
+  } catch (err) {
+    console.warn('[Sentiers]', err);
+    if (state.city !== city) return;
+    state.trailsStatus = state.trails.length ? 'ok' : 'error';
+    if (state.trails.length) toast('OpenStreetMap saturé : sentiers en cache');
+  }
+  renderWalks();
+}
+
+// Géométrie + pente (IGN) d'un sentier, à l'ouverture de sa fiche
+async function trailDetails(w) {
+  const center = await cityCenter(w.city);
+  const a = `around:${state.trailsRadius * 1000},${center.lat.toFixed(5)},${center.lon.toFixed(5)}`;
+  const json = await overpassTrails(`[out:json][timeout:60];rel(${w.osmRel});way(r)(${a});out geom;`);
+  const lines = (json.elements || []).filter((e) => e.geometry?.length > 1).map((e) => e.geometry.map((p) => [p.lat, p.lon]));
+  return { lines };
+}
+
+async function trailSlope(lines) {
+  // Échantillonne jusqu'à ~180 points répartis sur les tronçons, segments d'au moins 25 m
+  const pts = [], segs = [];
+  const total = lines.reduce((n, l) => n + l.length, 0);
+  const step = Math.max(1, Math.ceil(total / 180));
+  for (const l of lines) {
+    let last = null, acc = 0;
+    l.forEach((p, i) => {
+      if (last) acc += metres({ lat: last[0], lon: last[1] }, { lat: p[0], lon: p[1] });
+      last = p;
+      if (i === 0 || i === l.length - 1 || (i % step === 0 && acc >= 25)) {
+        if (i > 0 && pts.length) segs.push([pts.length - 1, pts.length, acc]);
+        pts.push(p); acc = 0;
+      }
+    });
+  }
+  if (pts.length < 2) return null;
+  const q = `lon=${pts.map((p) => p[1].toFixed(6)).join('|')}&lat=${pts.map((p) => p[0].toFixed(6)).join('|')}`;
+  const j = await (await fetch(`https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json?${q}&resource=ign_rge_alti_wld&zonly=true`)).json();
+  const z = j.elevations;
+  if (!z?.length) return null;
+  let max = 0, climb = 0;
+  for (const [i0, i1, d] of segs) {
+    if (d < 25 || z[i0] < -100 || z[i1] < -100) continue;
+    const dz = z[i1] - z[i0];
+    max = Math.max(max, Math.abs(dz) / d * 100);
+    if (dz > 0) climb += dz;
+  }
+  return { max, climb };
 }
 
 function tileLayer() {
@@ -1236,7 +1472,49 @@ function eventSheet(e) {
   </div>`;
 }
 
+function trailSheet(w) {
+  const lvl = LEVELS[w.level] || LEVELS.inconnu;
+  const ev = w.ev || { shares: {} };
+  const bar = (v, cls, label) => (pct(v || 0) >= 1 ? `<span class="bar ${cls}" style="width:${pct(v)}%" title="${label} ${pct(v)} %"></span>` : '');
+  return `
+  ${media({ ...w }, 'sheet-hero')}</div>
+  <div class="sheet-body">
+    <p class="kicker">${w.emoji} ${esc(w.kindLabel)} · autour de ${esc(w.city)}</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(w.title)}</h2>
+    ${w.network ? `<p class="sheet-meta">${esc(w.network)}${w.operator ? ` · ${esc(w.operator)}` : ''}</p>` : ''}
+    <ul class="badges"><li><span class="badge ${levelCls(w.level)}">${esc(lvl.label)}</span></li></ul>
+
+    ${actionsHtml(w)}
+
+    <section class="sheet-section" aria-labelledby="trail-h">
+      <h3 id="trail-h">Évaluation fauteuil</h3>
+      <div class="stats">
+        <div class="stat"><b>${esc(w.distance)}</b><span>km dans le rayon</span></div>
+        <div class="stat"><b id="trail-slope">${w.slope !== '' ? `${esc(w.slope)} %` : '…'}</b><span>pente max (IGN)</span></div>
+        <div class="stat"><b id="trail-climb">…</b><span>dénivelé +</span></div>
+      </div>
+      <p class="label" style="margin:14px 0 6px">Revêtement des tronçons</p>
+      <div class="surface-bar" role="img" aria-label="${esc(w.surface)}">
+        ${bar(ev.shares.paved, 'paved', 'Enrobé')}${bar(ev.shares.compact, 'compact', 'Stabilisé')}${bar(ev.shares.rough, 'rough', 'Terre, gravier, herbe')}${bar(ev.shares.unknown, 'unknown', 'Non renseigné')}
+      </div>
+      <p class="help">${esc(w.surface)}</p>
+      <dl class="truth">
+        <div class="truth-row"><dt>🪜 Marches / escaliers</dt><dd>${ev.steps ? `<span class="badge no">❌ ${ev.steps} passage${ev.steps > 1 ? 's' : ''}</span>` : '<span class="badge ok">✅ Aucune</span>'}</dd></div>
+        <div class="truth-row"><dt>⛰ Sentier de montagne</dt><dd>${ev.mountain ? '<span class="badge no">❌ Oui</span>' : '<span class="badge ok">✅ Non</span>'}</dd></div>
+        <div class="truth-row"><dt>🚗 Portions sur route</dt><dd>${pct(ev.road || 0)} %</dd></div>
+        ${w.wcTag ? `<div class="truth-row"><dt>♿ Indiqué dans OSM</dt><dd>${triBadge(w.wcTag === 'yes' ? 'oui' : w.wcTag === 'no' ? 'non' : 'averifier')}</dd></div>` : ''}
+      </dl>
+      <p class="help">Méthode : un sentier est « manuel » s'il est enrobé à 85 % ou plus et sans pente forte, « 3e roue » si 80 % est enrobé ou stabilisé, « électrique » à partir de 60 %. Toute marche ou difficulté montagne le classe « non adapté ». Pente : altimétrie IGN au mètre.</p>
+      <div id="mini-map" class="map-mini" role="img" aria-label="Carte du sentier ${esc(w.title)}"></div>
+      ${confirmHtml(w)}
+      <p class="help"><a href="https://www.openstreetmap.org/relation/${encodeURIComponent(w.osmRel)}" target="_blank" rel="noopener">Voir ou corriger ce sentier sur OpenStreetMap<span class="sr-only"> (nouvel onglet)</span></a></p>
+    </section>
+    ${w.description ? `<section class="sheet-section"><h3>À savoir</h3><p>${esc(w.description)}</p></section>` : ''}
+  </div>`;
+}
+
 function walkSheet(w) {
+  if (w.source === 'osm-trail') return trailSheet(w);
   const lvl = LEVELS[w.level] || LEVELS.elec;
   const p = w.parking || {};
   return `
@@ -1323,7 +1601,26 @@ function openSheet(item) {
   $('#sheet-title').focus();
   maybeAskGps(item);
 
-  if (isWalk && typeof L !== 'undefined') {
+  if (isWalk && item.source === 'osm-trail' && typeof L !== 'undefined') {
+    state.miniMap?.remove();
+    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 14);
+    tileLayer().addTo(state.miniMap);
+    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji), keyboard: false }).bindTooltip('Accès le plus proche').addTo(state.miniMap);
+    setTimeout(() => state.miniMap?.invalidateSize(), 80);
+    const id = item.id;
+    trailDetails(item).then(async ({ lines }) => {
+      if (currentItem?.id !== id || !state.miniMap) return;
+      const layer = L.featureGroup(lines.map((l) => L.polyline(l, { color: '#d4ff3a', weight: 5 }))).addTo(state.miniMap);
+      if (lines.length) state.miniMap.fitBounds(layer.getBounds(), { padding: [16, 16] });
+      const sl = await trailSlope(lines).catch(() => null);
+      if (!sl || currentItem?.id !== id) { if ($('#trail-slope')?.textContent === '…') $('#trail-slope').textContent = '—'; $('#trail-climb').textContent = '—'; return; }
+      ls.set(`rs:slope:${item.osmRel}`, sl.max);
+      $('#trail-slope').textContent = `${Math.round(sl.max)} %`;
+      $('#trail-climb').textContent = `${Math.round(sl.climb)} m`;
+      const t = state.trails.find((x) => x.id === id);
+      if (t) { t.slope = Math.round(sl.max); t.level = slopeAdjust(t.evalLevel, sl.max); renderWalks(); }
+    }).catch(() => { if ($('#trail-slope')) { $('#trail-slope').textContent = '—'; $('#trail-climb').textContent = '—'; } });
+  } else if (isWalk && typeof L !== 'undefined') {
     state.miniMap?.remove();
     state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 15);
     tileLayer().addTo(state.miniMap);
@@ -1507,6 +1804,7 @@ function showTab(name) {
     tab.tabIndex = on ? 0 : -1;
     $(`#panel-${t}`).hidden = !on;
   }
+  if (name === 'balades' && state.trailsStatus === 'idle') loadTrails();
   if (name === 'balades' && state.view === 'map') renderWalksMap();
   if (name === 'proposer' && !$('#verify-view').hidden) renderVerify();
 }
@@ -1611,6 +1909,9 @@ function bind() {
   $$('input[name="equip"]').forEach((r) => r.addEventListener('change', () => { state.equip = r.value; renderWalks(); }));
   $('#view-list').addEventListener('click', () => setView('list'));
   $('#view-map').addEventListener('click', () => setView('map'));
+  $('#trails-radius').value = String(state.trailsRadius);
+  $('#trails-radius').addEventListener('change', (e) => { state.trailsRadius = +e.target.value; ls.set('rs:trailsRadius', state.trailsRadius); loadTrails(); });
+  $('#trails-change-city').addEventListener('click', () => { location.hash = '#sorties'; setTimeout(() => $('#city-input').focus(), 60); });
   $('#walk-fav-filter').addEventListener('click', (e) => {
     state.walkFavOnly = !state.walkFavOnly;
     e.currentTarget.setAttribute('aria-pressed', String(state.walkFavOnly));

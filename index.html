@@ -15,7 +15,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=14">
+  <link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -141,10 +141,20 @@
         <h1 class="title">Rouler au <span class="accent">grand air</span></h1>
       </div>
 
+      <div class="trails-where">
+        <span>📍 Sentiers autour de <strong id="trails-city">Angers</strong></span>
+        <label for="trails-radius" class="sr-only">Rayon de recherche</label>
+        <select id="trails-radius" class="input-sm">
+          <option value="5">5 km</option><option value="10">10 km</option><option value="20">20 km</option><option value="30">30 km</option>
+        </select>
+        <button type="button" class="btn btn-ghost" id="trails-change-city">Changer de ville</button>
+      </div>
+      <p class="help">Tous les itinéraires balisés d'OpenStreetMap (GR, PR, sentiers locaux, voies vertes), partout en France. L'accessibilité est évaluée tronçon par tronçon : revêtement, marches, difficulté, pente IGN.</p>
+
       <fieldset class="segmented equip" aria-describedby="equip-help">
         <legend class="sr-only">Mon équipement</legend>
         <input type="radio" name="equip" id="eq-all" value="all" checked>
-        <label for="eq-all">Toutes</label>
+        <label for="eq-all">Tous les sentiers</label>
         <input type="radio" name="equip" id="eq-manuel" value="manuel">
         <label for="eq-manuel">♿ Manuel seul</label>
         <input type="radio" name="equip" id="eq-assist" value="assist">
@@ -365,6 +375,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=14" type="module"></script>
+  <script src="app.js?v=15" type="module"></script>
 </body>
 </html>
