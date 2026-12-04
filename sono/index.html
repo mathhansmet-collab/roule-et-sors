@@ -419,6 +419,7 @@ const Providers = {
         u.searchParams.append('city[]', city.nom);
         u.searchParams.set('monolingual', 'fr');
         u.searchParams.set('size', '100');
+        u.searchParams.set('detailed', '1');
         const j = await (await fetch(u)).json();
         return (j.events || []).map((e) => ({ e, uid }));
       }));
@@ -427,6 +428,7 @@ const Providers = {
         if (seen.has(e.uid)) return; seen.add(e.uid);
         const title = tx(e.title), text = `${title} ${tx(e.keywords)} ${tx(e.description)}`;
         if (!isMusic(title, tx(e.keywords), tx(e.description))) return; // uniquement la musique
+        if (e.status === 6 || /^\s*annul|\bannulé\b/i.test(title)) return; // événements annulés
         const t = (e.timings || []).find((x) => new Date(x.end).getTime() > now) || (e.timings || [])[0] || {};
         const cond = tx(e.conditions);
         events.push({ id: `oa-${e.uid}`, title, artist: '', style: guessStyle(text),
