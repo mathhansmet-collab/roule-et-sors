@@ -1506,7 +1506,7 @@ function nightsOn(day) {
 // Lien « officiel » : billetterie de l'événement > page officielle de l'événement > site du lieu
 function nightLink(e, p) {
   const t = e && ticketUrl(e.ticketUrl);
-  if (t) return { url: t, label: '🎟 Acheter mes billets', primary: true };
+  if (t) return { url: t, label: priceInfo(e.price).kind === 'free' ? '🎟 Réserver (gratuit)' : '🎟 Acheter mes billets', primary: true };
   if (e && priceInfo(e.price).kind === 'free' && e.url) return { url: safeUrl(e.url), label: '🎉 Gratuit — voir l\'événement', primary: false };
   if (e && e.url && safeUrl(e.url)) return { url: safeUrl(e.url), label: '🎟 Infos &amp; billets (page officielle)', primary: true };
   if (p.website) return { url: p.website, label: e ? '🎟 Réserver sur le site du lieu' : '🌐 Site officiel · programmation', primary: Boolean(e) };
