@@ -73,3 +73,49 @@ end $$;
 drop trigger if exists rs_items_rate_limit on public.rs_items;
 create trigger rs_items_rate_limit before insert on public.rs_items
   for each row execute function public.rs_rate_limit();
+
+-- =====================================================================
+-- Obstacles temporaires sur les balades (arbre tombé, travaux, boue…)
+-- Visibles 7 jours, puis masqués automatiquement (RLS) et purgés après 30 jours.
+-- =====================================================================
+create table if not exists public.rs_obstacles (
+  id          uuid primary key default gen_random_uuid(),
+  item_id     text not null check (char_length(item_id) between 1 and 160),
+  type        text not null check (type in ('arbre', 'travaux', 'boue', 'vehicule', 'degradation', 'autre')),
+  note        text check (note is null or char_length(note) <= 140),
+  lat         double precision check (lat is null or lat between -90 and 90),
+  lon         double precision check (lon is null or lon between -180 and 180),
+  device_id   uuid,
+  created_at  timestamptz not null default now(),
+  expires_at  timestamptz not null default now() + interval '7 days'
+);
+create index if not exists rs_obstacles_item_idx on public.rs_obstacles (item_id);
+create index if not exists rs_obstacles_exp_idx on public.rs_obstacles (expires_at);
+
+alter table public.rs_obstacles enable row level security;
+grant select, insert on public.rs_obstacles to anon, authenticated;
+revoke update, delete, truncate on public.rs_obstacles from anon, authenticated;
+
+drop policy if exists "rs_obstacles lecture non expirés" on public.rs_obstacles;
+create policy "rs_obstacles lecture non expirés"
+  on public.rs_obstacles for select to anon, authenticated using (expires_at > now());
+
+drop policy if exists "rs_obstacles ajout" on public.rs_obstacles;
+create policy "rs_obstacles ajout"
+  on public.rs_obstacles for insert to anon, authenticated
+  with check (created_at > now() - interval '1 minute' and expires_at <= now() + interval '7 days 1 minute');
+
+-- Anti-spam (60 signalements / heure au total) + purge des signalements expirés depuis 30 jours
+create or replace function public.rs_obstacles_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.rs_obstacles where expires_at < now() - interval '30 days';
+  if (select count(*) from public.rs_obstacles where created_at > now() - interval '1 hour') >= 60 then
+    raise exception 'Trop de signalements récents, réessayez plus tard';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists rs_obstacles_guard on public.rs_obstacles;
+create trigger rs_obstacles_guard before insert on public.rs_obstacles
+  for each row execute function public.rs_obstacles_guard();

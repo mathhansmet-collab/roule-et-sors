@@ -313,6 +313,32 @@ const Store = {
 
   hasVoted(id) { return ls.get('rs:myVotes', []).includes(id); },
 
+  // Obstacles temporaires (arbre tombé, travaux, boue…) : visibles 7 jours puis effacés automatiquement.
+  // Supabase : table rs_obstacles (voir supabase.sql) — expiration fixée côté serveur, non modifiable par le client.
+  async obstacles() {
+    if (this.backend === 'supabase') {
+      const { data, error } = await this.sb.from('rs_obstacles').select('id,item_id,type,note,lat,lon,created_at,expires_at')
+        .gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false }).limit(1000);
+      if (!error) return data;
+      console.warn('[Supabase] obstacles', error);
+    }
+    const now = Date.now();
+    const list = ls.get('rs:obstacles', []).filter((o) => new Date(o.expires_at).getTime() > now);
+    ls.set('rs:obstacles', list);
+    return list;
+  },
+
+  async reportObstacle(o) {
+    if (this.backend === 'supabase') {
+      const { error } = await this.sb.from('rs_obstacles').insert({ ...o, device_id: DEVICE_ID });
+      if (error) throw error;
+      return;
+    }
+    const list = ls.get('rs:obstacles', []);
+    list.unshift({ ...o, id: uuid(), created_at: new Date().toISOString(), expires_at: new Date(Date.now() + OBSTACLE_DAYS * 864e5).toISOString() });
+    ls.set('rs:obstacles', list.slice(0, 300));
+  },
+
   async confirm(id) {
     if (this.hasVoted(id)) return false;
     if (this.backend === 'supabase') {
@@ -496,6 +522,7 @@ const state = {
   confirmations: {},
   filters: new Set(),
   equip: 'all',
+  obstacles: [],
   trails: [], trailsStatus: 'idle', trailsRadius: ls.get('rs:trailsRadius', 10),
   walkFavOnly: false,
   view: 'list',
@@ -598,6 +625,7 @@ function filteredEvents() {
     if (f === 'weekend') list = list.filter((e) => e.start <= wkEnd && (e.end || e.start) >= wkStart);
     if (f === 'companion') list = list.filter((e) => e.pmr?.companionFree === true);
     if (f === 'verified') list = list.filter((e) => trustOf(e) === 'communaute');
+    if (f === 'venue') list = list.filter(eventAccessible);
   }
   if (state.styles.size) list = list.filter((e) => state.styles.has(e.style));
   return list.sort((a, b) => a.start - b.start);
@@ -621,6 +649,7 @@ function eventCard(e) {
       <ul class="badges" aria-label="Accessibilité">
         ${li(trustBadge(e))}
         ${miBadge(e)}
+        ${venueBadge(e)}
         <li><span class="badge ${TRI[e.pmr?.stage]?.cls || 'warn'}">👁 Scène : ${esc((TRI[e.pmr?.stage] || TRI.averifier).txt)}</span></li>
         <li><span class="badge ${TRI[e.pmr?.toilets]?.cls || 'warn'}">🚻 WC PMR : ${esc((TRI[e.pmr?.toilets] || TRI.averifier).txt)}</span></li>
         ${e.pmr?.companionFree === true ? `<li>${companionBadge(true)}</li>` : ''}
@@ -636,7 +665,7 @@ function renderEvents() {
     : `<div class="empty"><b aria-hidden="true">🔍</b>Aucune sortie ne correspond.<br>Essayez d'enlever un filtre ou de proposer un événement dans l'onglet « Proposer ».</div>`;
   const pl = list.length > 1 ? 's' : '';
   $('#events-count').textContent = state.mode === 'openagenda' && !OPENAGENDA_ONLY_DECLARED
-    ? `${list.length} sortie${pl} · ${list.filter((e) => e.declaredMI || e.source !== 'openagenda').length} avec accès fauteuil déclaré ou vérifié`
+    ? `${list.length} sortie${pl} · ${list.filter((e) => eventAccessible(e) || e.source !== 'openagenda').length} avec accès fauteuil (déclaré, lieu accessible ou vérifié)`
     : `${list.length} sortie${pl} accessible${pl}`;
 }
 
@@ -684,6 +713,8 @@ async function loadEvents() {
   list.setAttribute('aria-busy', 'false');
   renderEvents();
   if (state.places.length) renderPlaces(); // les styles des lieux dépendent de l'agenda
+  // Croisement agenda × lieux : on charge les lieux de la ville en arrière-plan pour savoir où ont lieu les sorties
+  else if (state.placesStatus === 'idle') loadPlaces().then(() => renderEvents()).catch(() => {});
 }
 
 async function setCity(city) {
@@ -791,6 +822,7 @@ function walkCard(w) {
       <ul class="badges" aria-label="Accessibilité">
         <li><span class="badge ${levelCls(w.level)}">${esc(lvl.short)}</span></li>
         ${w.steps ? '<li><span class="badge no">🪜 Marches</span></li>' : ''}
+        ${obstaclesFor(w.id).length ? `<li><span class="badge warn">⚠️ Obstacle signalé</span></li>` : ''}
         ${w.wc ? '<li><span class="badge ok">🚻 WC PMR</span></li>' : ''}
         ${w.benches ? '<li><span class="badge ok">🪑 Bancs</span></li>' : ''}
         <li>${trustBadge(w)}</li>
@@ -1504,6 +1536,7 @@ function placeSheet(p) {
       </dl>
       ${p.wheelNote ? `<p class="help">📝 ${esc(p.wheelNote)}</p>` : ''}
       ${confirmHtml(p)}
+      ${eventsAtPlaceHtml(p)}
       <p class="help">Source : OpenStreetMap (${esc(w.txt.toLowerCase())}). Une info fausse ?
         ${osmEdit ? `<a href="${esc(osmEdit)}" target="_blank" rel="noopener">Corrigez-la sur OpenStreetMap<span class="sr-only"> (nouvel onglet)</span></a> : elle profitera aussi à GPS PMR.` : ''}</p>
       ${p.website ? `<p><a class="btn btn-ghost btn-block" href="${esc(p.website)}" target="_blank" rel="noopener">🌐 Site du lieu<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
@@ -1555,6 +1588,7 @@ function eventSheet(e) {
     <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(e.title)}</h2>
     <p class="sheet-meta">🗓 ${esc(dateTxt)}</p>
     <p class="sheet-meta">📍 ${esc([e.venue, e.address, e.city].filter(Boolean).join(', '))}</p>
+    ${venueLine(e)}
     ${e.price ? `<p class="sheet-meta">💶 ${esc(e.price)}</p>` : ''}
     <ul class="badges">${li(trustBadge(e))}</ul>
     ${e.source === 'demo' ? '<p class="demo-flag">🧪 Fiche de démonstration : ces informations sont fictives.</p>' : ''}
@@ -1613,6 +1647,7 @@ function trailSheet(w) {
       </dl>
       <p class="help">Méthode : un sentier est « manuel » s'il est enrobé à 85 % ou plus et sans pente forte, « 3e roue » si 80 % est enrobé ou stabilisé, « électrique » à partir de 60 %. Toute marche ou difficulté montagne le classe « non adapté ». Pente : altimétrie IGN au mètre.</p>
       <div id="mini-map" class="map-mini" role="img" aria-label="Carte du sentier ${esc(w.title)}"></div>
+      ${walkExtrasHtml(w)}
       ${confirmHtml(w)}
       <p class="help"><a href="https://www.openstreetmap.org/relation/${encodeURIComponent(w.osmRel)}" target="_blank" rel="noopener">Voir ou corriger ce sentier sur OpenStreetMap<span class="sr-only"> (nouvel onglet)</span></a></p>
     </section>
@@ -1645,6 +1680,7 @@ function geotrekSheet(w) {
         ${row('☀️', 'Exposition', w.acc?.exposure)}${row('🪧', 'Signalétique', w.acc?.signage)}${row('💡', 'Conseils', w.acc?.advice)}
       </dl>
       <div id="mini-map" class="map-mini" role="img" aria-label="Carte de la randonnée ${esc(w.title)}"></div>
+      ${walkExtrasHtml(w)}
       ${w.pdf ? `<p><a class="btn btn-ghost btn-block" href="${esc(w.pdf)}" target="_blank" rel="noopener">📄 Fiche officielle (PDF)<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
       ${confirmHtml(w)}
     </section>
@@ -1686,12 +1722,622 @@ function walkSheet(w) {
       </dl>
       ${p.lat ? `<p><a class="btn btn-ghost btn-block" href="${esc(gpsUrl(p.lat, p.lon, `Parking PMR — ${w.title}`, p.label || w.city))}" target="_blank" rel="noopener">🅿️ GPS PMR vers le parking<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
       <div id="mini-map" class="map-mini" role="img" aria-label="Carte du parcours ${esc(w.title)}"></div>
+      ${walkExtrasHtml(w)}
       ${confirmHtml(w)}
     </section>
     ${w.description ? `<section class="sheet-section"><h3>À savoir</h3><p>${esc(w.description)}</p></section>` : ''}
   </div>`;
 }
 
+
+/* =====================================================================
+   12. FICHES BALADES ENRICHIES
+   Profil altimétrique (IGN) · export GPX · hors-ligne des favoris · obstacles temporaires
+   ===================================================================== */
+const OBSTACLE_DAYS = 7;
+const OBSTACLE_TYPES = {
+  arbre: '🌳 Arbre tombé', travaux: '🚧 Travaux', boue: '💧 Boue / flaque / inondation',
+  vehicule: '🚗 Véhicule ou objet qui bloque', degradation: '🕳 Revêtement abîmé', autre: '⚠️ Autre obstacle',
+};
+
+// ---- IndexedDB minimal : les tracés des balades favorites restent disponibles sans réseau ----
+const IDB = {
+  db: null,
+  open() {
+    this.db ??= new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('IndexedDB indisponible'));
+      const r = indexedDB.open('roule-et-sors', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    return this.db;
+  },
+  async run(mode, fn) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', mode);
+      const req = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => resolve(req?.result);
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  get(k) { return this.run('readonly', (st) => st.get(k)).catch(() => undefined); },
+  set(k, v) { return this.run('readwrite', (st) => st.put(v, k)).catch(() => undefined); },
+  del(k) { return this.run('readwrite', (st) => st.delete(k)).catch(() => undefined); },
+};
+
+// ---- Tracé d'une balade, quelle que soit sa source ----
+async function fetchWalkLines(w) {
+  if (w.source === 'osm-trail') return (await trailDetails(w)).lines;
+  if (w.source === 'geotrek') {
+    const f = await (await fetch(`${w.gtApi}/trek/${w.gtId}/?language=fr&format=geojson&fields=id`)).json();
+    const g = f.geometry || f.features?.[0]?.geometry;
+    const raw = g?.type === 'MultiLineString' ? g.coordinates : g?.type === 'LineString' ? [g.coordinates] : [];
+    return raw.map((l) => l.map((c) => [c[1], c[0]]));
+  }
+  return w.route?.length > 1 ? [w.route] : [];
+}
+
+async function walkData(w) {
+  const off = await IDB.get(`walk:${w.id}`);
+  if (off?.lines?.length) return { ...off, offline: true };
+  return { lines: await fetchWalkLines(w) };
+}
+
+const dm = (a, b) => metres({ lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] });
+
+// OSM renvoie les tronçons dans le désordre : on les met bout à bout (sens compris).
+// Un trou de plus de 60 m est marqué par null (interruption du tracé).
+function chainLines(lines) {
+  const segs = lines.filter((l) => l.length > 1).map((l) => l.slice()).sort((a, b) => b.length - a.length);
+  if (!segs.length) return [];
+  const path = segs.shift();
+  while (segs.length) {
+    const head = path[0], tail = path[path.length - 1];
+    let best = null;
+    segs.forEach((sg, i) => {
+      for (const c of [[dm(tail, sg[0]), i, 'tail', false], [dm(tail, sg[sg.length - 1]), i, 'tail', true],
+        [dm(head, sg[sg.length - 1]), i, 'head', false], [dm(head, sg[0]), i, 'head', true]]) {
+        if (!best || c[0] < best[0]) best = c;
+      }
+    });
+    const [d, i, end, rev] = best;
+    let sg = segs.splice(i, 1)[0];
+    if (rev) sg = sg.reverse();
+    if (end === 'tail') path.push(...(d > 60 ? [null, ...sg] : sg.slice(1)));
+    else path.unshift(...(d > 60 ? [...sg, null] : sg.slice(0, -1)));
+  }
+  return path;
+}
+
+// Points régulièrement espacés (≥ 25 m, 160 au plus) le long du tracé
+function resample(path, n = 160) {
+  let total = 0;
+  for (let i = 1; i < path.length; i++) if (path[i] && path[i - 1]) total += dm(path[i - 1], path[i]);
+  if (!total) return [];
+  const step = Math.max(25, total / (n - 1));
+  const pts = [];
+  let d = 0, next = 0, gap = false;
+  for (let i = 0; i < path.length; i++) {
+    const p = path[i];
+    if (!p) { gap = true; continue; }
+    const prev = path[i - 1];
+    if (!prev) { pts.push({ lat: p[0], lon: p[1], d, gap }); gap = false; next = d + step; continue; }
+    const seg = dm(prev, p);
+    while (next <= d + seg) {
+      const t = seg ? (next - d) / seg : 0;
+      pts.push({ lat: prev[0] + (p[0] - prev[0]) * t, lon: prev[1] + (p[1] - prev[1]) * t, d: next, gap: false });
+      next += step;
+    }
+    d += seg;
+  }
+  const last = [...path].reverse().find(Boolean);
+  if (pts.length && d - pts[pts.length - 1].d > 5) pts.push({ lat: last[0], lon: last[1], d, gap: false });
+  return pts;
+}
+
+async function ignElevations(pts) {
+  const z = [];
+  for (let i = 0; i < pts.length; i += 150) {
+    const c = pts.slice(i, i + 150);
+    const q = `lon=${c.map((p) => p.lon.toFixed(6)).join('|')}&lat=${c.map((p) => p.lat.toFixed(6)).join('|')}`;
+    const j = await (await fetch(`https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json?${q}&resource=ign_rge_alti_wld&zonly=true`)).json();
+    z.push(...(j.elevations || []).map(Number));
+  }
+  return z;
+}
+
+async function buildProfile(lines) {
+  const path = chainLines(lines);
+  const pts = resample(path);
+  if (pts.length < 2) return null;
+  const z = await ignElevations(pts);
+  if (z.length !== pts.length) return null;
+  return { pts: pts.map((p, i) => ({ ...p, z: z[i] > -100 ? z[i] : null })) };
+}
+
+function profileStats(prof) {
+  const pts = prof.pts;
+  let max = 0, climb = 0, descent = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    b.slope = null;
+    if (b.gap || a.z == null || b.z == null) continue;
+    const dd = b.d - a.d;
+    if (dd < 20) continue;
+    const dz = b.z - a.z;
+    b.slope = Math.abs(dz) / dd * 100;
+    max = Math.max(max, b.slope);
+    if (dz > 0) climb += dz; else descent -= dz;
+  }
+  const zs = pts.map((p) => p.z).filter((v) => v != null);
+  return { max, climb, descent, min: Math.min(...zs), top: Math.max(...zs), km: pts[pts.length - 1].d / 1000 };
+}
+
+const slopeCls = (sl) => (sl == null ? 'gap' : sl > 8 ? 'no' : sl > 5 ? 'warn' : 'ok');
+const km2 = (m) => (m / 1000).toFixed(m < 10000 ? 2 : 1).replace('.', ',');
+
+// ---- Profil altimétrique interactif (SVG maison, aucune bibliothèque) ----
+function renderProfile(prof) {
+  const box = $('#profile');
+  if (!box) return;
+  const st = prof.stats || (prof.stats = profileStats(prof));
+  const pts = prof.pts, D = pts[pts.length - 1].d || 1;
+  const lo = Math.floor(st.min - 3), hi = Math.ceil(st.top + 3);
+  let geo = null;
+  const draw = () => {
+    const W = Math.max(260, box.clientWidth || 320), H = 160, pl = 46, pr = 10, pt = 12, pb = 26;
+    const x = (d) => pl + (d / D) * (W - pl - pr);
+    const y = (z) => pt + (1 - (z - lo) / (hi - lo || 1)) * (H - pt - pb);
+    geo = { x, pl, pr, W };
+    const ok = pts.filter((p) => p.z != null);
+    const area = `M${x(ok[0].d)},${H - pb} ${ok.map((p) => `L${x(p.d).toFixed(1)},${y(p.z).toFixed(1)}`).join(' ')} L${x(ok[ok.length - 1].d)},${H - pb}Z`;
+    let lines = '';
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (a.z == null || b.z == null) continue;
+      lines += `<line class="ps ${b.gap ? 'gap' : slopeCls(b.slope)}" x1="${x(a.d).toFixed(1)}" y1="${y(a.z).toFixed(1)}" x2="${x(b.d).toFixed(1)}" y2="${y(b.z).toFixed(1)}"/>`;
+    }
+    box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img"
+      aria-label="Profil altimétrique : altitude de ${Math.round(st.min)} à ${Math.round(st.top)} mètres, dénivelé positif ${Math.round(st.climb)} mètres, pente maximale ${Math.round(st.max)} pour cent">
+      <line class="pax" x1="${pl}" y1="${H - pb}" x2="${W - pr}" y2="${H - pb}"/>
+      <path d="${area}" class="parea"/>${lines}
+      <text class="ptxt" x="${pl - 6}" y="${y(hi) + 4}" text-anchor="end">${hi} m</text>
+      <text class="ptxt" x="${pl - 6}" y="${H - pb}" text-anchor="end">${lo} m</text>
+      <text class="ptxt" x="${pl}" y="${H - 6}">0 km</text>
+      <text class="ptxt" x="${W - pr}" y="${H - 6}" text-anchor="end">${km2(D)} km</text>
+      <line id="pcur" class="pcur" x1="-20" x2="-20" y1="${pt}" y2="${H - pb}"/>
+    </svg>`;
+  };
+  draw();
+  state.profileRO?.disconnect();
+  state.profileRO = new ResizeObserver(() => { draw(); show(+$('#profile-range').value); });
+  state.profileRO.observe(box);
+
+  const range = $('#profile-range');
+  range.max = String(pts.length - 1);
+  range.value = '0';
+  range.hidden = false;
+  function show(i) {
+    const p = pts[i];
+    if (!p || !geo) return;
+    const c = $('#pcur');
+    if (c) { const X = geo.x(p.d); c.setAttribute('x1', X); c.setAttribute('x2', X); }
+    $('#profile-read').textContent = `${km2(p.d)} km · ${p.z != null ? `${Math.round(p.z)} m` : 'altitude inconnue'}${p.slope != null ? ` · pente ${Math.round(p.slope)} %${p.slope > 8 ? ' (forte)' : p.slope > 5 ? ' (soutenue)' : ''}` : ''}`;
+    if (state.miniMap && typeof L !== 'undefined') {
+      state.profileMarker ??= L.circleMarker([p.lat, p.lon], { radius: 9, color: '#000', weight: 3, fillColor: '#fff', fillOpacity: 1 }).addTo(state.miniMap);
+      state.profileMarker.setLatLng([p.lat, p.lon]);
+    }
+  }
+  range.oninput = () => show(+range.value);
+  const pick = (ev) => {
+    if (!geo) return;
+    const r = box.getBoundingClientRect();
+    const d = ((ev.clientX - r.left - geo.pl) / (r.width - geo.pl - geo.pr)) * D;
+    let bi = 0;
+    pts.forEach((p, i) => { if (Math.abs(p.d - d) < Math.abs(pts[bi].d - d)) bi = i; });
+    range.value = String(bi);
+    show(bi);
+  };
+  box.onpointerdown = pick;
+  box.onpointermove = (ev) => { if (ev.pointerType === 'mouse' || ev.buttons) pick(ev); };
+  // Repère les passages les plus pentus pour la lecture d'écran
+  const steep = pts.filter((p) => p.slope > 8).length;
+  $('#profile-sum').textContent = `Pente max ${Math.round(st.max)} % · dénivelé +${Math.round(st.climb)} m / −${Math.round(st.descent)} m`
+    + (steep ? ` · ${steep} passage${steep > 1 ? 's' : ''} à plus de 8 % (en rouge)` : ' · aucun passage à plus de 8 %');
+}
+
+// ---- Export GPX (généré dans le navigateur) ----
+function gpxString(w, lines, prof) {
+  const x = (v) => String(v ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+  const path = chainLines(lines);
+  const segs = [];
+  let cur = [];
+  for (const p of path) { if (!p) { if (cur.length > 1) segs.push(cur); cur = []; } else cur.push(p); }
+  if (cur.length > 1) segs.push(cur);
+  // Altitude : celle du point de profil le plus proche en distance parcourue
+  const pp = prof?.pts || [];
+  let d = 0, k = 0, prev = null;
+  const ele = (p) => {
+    if (prev) d += dm(prev, p);
+    prev = p;
+    while (k < pp.length - 1 && Math.abs(pp[k + 1].d - d) <= Math.abs(pp[k].d - d)) k++;
+    return pp[k]?.z != null ? `<ele>${pp[k].z.toFixed(1)}</ele>` : '';
+  };
+  const url = `${location.origin}${location.pathname}#walk/${encodeURIComponent(w.id)}`;
+  const lvl = (LEVELS[w.level] || {}).label || '';
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Roule &amp; Sors" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>${x(w.title)}</name>
+    <desc>${x(`${lvl} · ${w.surface || ''}${prof?.stats ? ` · pente max ${Math.round(prof.stats.max)} %` : ''}`)}</desc>
+    <link href="${x(url)}"><text>Fiche Roule &amp; Sors</text></link>
+    <time>${new Date().toISOString()}</time>
+  </metadata>
+  <wpt lat="${(+w.lat).toFixed(6)}" lon="${(+w.lon).toFixed(6)}"><name>${x(w.source === 'osm-trail' ? 'Accès le plus proche' : 'Départ')}</name></wpt>
+  <trk>
+    <name>${x(w.title)}</name>
+    <type>accessible</type>
+${segs.map((sg) => `    <trkseg>\n${sg.map((p) => `      <trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${ele(p)}</trkpt>`).join('\n')}\n    </trkseg>`).join('\n')}
+  </trk>
+</gpx>
+`;
+}
+
+function downloadFile(name, text, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function downloadGpx(w) {
+  let data = state.walkData?.id === w.id ? state.walkData : null;
+  try {
+    if (!data?.lines?.length) data = { id: w.id, ...(await walkData(w)) };
+  } catch { /* réseau */ }
+  if (!data?.lines?.length) return toast('Tracé indisponible pour le moment');
+  const slug = norm(w.title).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'balade';
+  downloadFile(`${slug}.gpx`, gpxString(w, data.lines, data.profile), 'application/gpx+xml');
+  toast('📥 Fichier GPX téléchargé');
+}
+
+// ---- Hors-ligne : tracé + profil en IndexedDB, tuiles de carte en cache ----
+// Respect de la politique d'usage des tuiles OSM : zooms 13 à 15 seulement, 150 tuiles au plus par balade.
+function tilesFor(lines) {
+  const all = lines.flat();
+  if (!all.length) return [];
+  const la = all.map((p) => p[0]), lo = all.map((p) => p[1]);
+  const box = { n: Math.max(...la) + 0.003, s: Math.min(...la) - 0.003, e: Math.max(...lo) + 0.004, w: Math.min(...lo) - 0.004 };
+  const tx = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
+  const ty = (lat, z) => { const r = (lat * Math.PI) / 180; return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z); };
+  const urls = [];
+  for (const z of [13, 14, 15]) {
+    const list = [];
+    for (let x = tx(box.w, z); x <= tx(box.e, z); x++) {
+      for (let y = ty(box.n, z); y <= ty(box.s, z); y++) list.push(`https://${'abc'[Math.abs(x + y) % 3]}.tile.openstreetmap.org/${z}/${x}/${y}.png`);
+    }
+    if (urls.length + list.length > 150) break;
+    urls.push(...list);
+  }
+  return urls;
+}
+
+async function cacheTiles(urls) {
+  if (!('caches' in window)) return 0;
+  const c = await caches.open('rs-tiles-fav');
+  let n = 0;
+  for (let i = 0; i < urls.length; i += 4) {
+    await Promise.all(urls.slice(i, i + 4).map(async (u) => {
+      if (await c.match(u)) return;
+      try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) { await c.put(u, r); n++; } } catch { /* tuile suivante */ }
+    }));
+  }
+  return n;
+}
+
+async function saveWalkOffline(w) {
+  const cur = state.walkData?.id === w.id ? state.walkData : null;
+  const lines = cur?.lines?.length ? cur.lines : await fetchWalkLines(w);
+  const profile = cur?.profile || (lines.length ? await buildProfile(lines).catch(() => null) : null);
+  await IDB.set(`walk:${w.id}`, { lines, profile, savedAt: Date.now() });
+  await cacheTiles(tilesFor(lines)).catch(() => 0);
+}
+
+async function showOfflineState(w) {
+  const el = $('#offline-state');
+  if (!el) return;
+  const off = await IDB.get(`walk:${w.id}`);
+  if (currentItem?.id !== w.id) return;
+  el.textContent = off
+    ? `📶 Disponible hors ligne (enregistrée le ${new Date(off.savedAt).toLocaleDateString('fr-FR')})`
+    : Favs.has(w.id) ? '' : '⭐ Ajoutez-la aux favoris pour la consulter sans réseau';
+}
+
+// ---- Obstacles temporaires ----
+const obstaclesFor = (id) => (state.obstacles || []).filter((o) => o.item_id === id && new Date(o.expires_at) > new Date());
+const daysAgo = (iso) => { const d = Math.floor((Date.now() - new Date(iso)) / 864e5); return d <= 0 ? "aujourd'hui" : d === 1 ? 'hier' : `il y a ${d} jours`; };
+const daysLeft = (iso) => Math.max(1, Math.ceil((new Date(iso) - Date.now()) / 864e5));
+
+function obstaclesHtml(w) {
+  const list = obstaclesFor(w.id);
+  if (!list.length) return '<p class="help">Aucun obstacle signalé ces 7 derniers jours.</p>';
+  return `<ul class="obstacles">${list.map((o) => `
+    <li class="obstacle">
+      <strong>${esc(OBSTACLE_TYPES[o.type] || OBSTACLE_TYPES.autre)}</strong>${o.note ? ` — ${esc(o.note)}` : ''}
+      <span class="help">Signalé ${daysAgo(o.created_at)} · disparaît dans ${daysLeft(o.expires_at)} j${o.lat != null ? ' · 📍 position sur la carte' : ''}</span>
+    </li>`).join('')}</ul>`;
+}
+
+function walkExtrasHtml(w) {
+  return `
+  <section class="sheet-section" aria-labelledby="prof-h">
+    <h3 id="prof-h">Profil du parcours</h3>
+    <div id="profile" class="profile"><p class="help">Calcul du profil (altimétrie IGN)…</p></div>
+    <label for="profile-range" class="sr-only">Parcourir le profil, point par point</label>
+    <input type="range" id="profile-range" class="profile-range" min="0" max="0" value="0" step="1" hidden>
+    <p id="profile-read" class="profile-read" aria-live="polite"></p>
+    <p id="profile-sum" class="help"></p>
+    <p class="legend" aria-hidden="true"><span class="lg ok"></span> 5 % ou moins <span class="lg warn"></span> 5 à 8 % <span class="lg no"></span> plus de 8 % <span class="lg gap"></span> tracé interrompu</p>
+    <div class="actions-row two">
+      <button type="button" class="btn btn-ghost" data-act="gpx">📥 Télécharger GPX</button>
+      <p id="offline-state" class="help" aria-live="polite"></p>
+    </div>
+  </section>
+  <section class="sheet-section" aria-labelledby="obs-h">
+    <h3 id="obs-h">Obstacles signalés</h3>
+    <div id="obstacles">${obstaclesHtml(w)}</div>
+    <details class="report">
+      <summary class="btn btn-ghost">⚠️ Signaler un obstacle</summary>
+      <form id="obstacle-form" class="form" novalidate>
+        <fieldset class="field radios">
+          <legend class="label">Type d'obstacle</legend>
+          ${Object.entries(OBSTACLE_TYPES).map(([k, v]) => `<label><input type="radio" name="obs-type" value="${k}"> ${v}</label>`).join('')}
+        </fieldset>
+        <div class="field">
+          <label for="obs-note" class="label">Précision (facultatif)</label>
+          <input id="obs-note" maxlength="140" placeholder="Ex : juste après le pont">
+        </div>
+        <label class="check"><input type="checkbox" id="obs-here"> 📍 Je suis à l'endroit de l'obstacle (utiliser ma position)</label>
+        <button type="submit" class="btn btn-primary btn-block">Envoyer le signalement</button>
+        <p class="help">Visible par tous pendant ${OBSTACLE_DAYS} jours, puis effacé automatiquement.</p>
+      </form>
+    </details>
+  </section>`;
+}
+
+async function onObstacleSubmit(ev) {
+  ev.preventDefault();
+  const w = currentItem;
+  if (!w) return;
+  const type = ev.target.querySelector('input[name="obs-type"]:checked')?.value;
+  if (!type) { toast("Choisissez le type d'obstacle"); ev.target.querySelector('input[name="obs-type"]')?.focus(); return; }
+  const btn = ev.target.querySelector('[type="submit"]');
+  btn.disabled = true;
+  let lat = null, lon = null;
+  if ($('#obs-here').checked && 'geolocation' in navigator) {
+    try {
+      const pos = await new Promise((ok, ko) => navigator.geolocation.getCurrentPosition(ok, ko, { enableHighAccuracy: true, timeout: 10000 }));
+      lat = +pos.coords.latitude.toFixed(6); lon = +pos.coords.longitude.toFixed(6);
+    } catch { toast('Position indisponible : signalement sans position'); }
+  }
+  try {
+    await Store.reportObstacle({ item_id: w.id, type, note: $('#obs-note').value.trim().slice(0, 140) || null, lat, lon });
+    state.obstacles = await Store.obstacles();
+    toast('⚠️ Merci ! Obstacle signalé pour 7 jours');
+    $('#obstacles').innerHTML = obstaclesHtml(w);
+    ev.target.closest('details').open = false;
+    ev.target.reset();
+    drawObstacleMarkers(w);
+    renderWalks();
+  } catch (err) {
+    console.error(err);
+    toast("Échec de l'envoi, réessayez");
+  } finally { btn.disabled = false; }
+}
+
+function drawObstacleMarkers(w) {
+  if (!state.miniMap || typeof L === 'undefined') return;
+  state.obstacleLayer?.remove();
+  state.obstacleLayer = L.layerGroup(obstaclesFor(w.id).filter((o) => o.lat != null)
+    .map((o) => L.marker([o.lat, o.lon], { icon: pinIcon('⚠', 'warn'), keyboard: false }).bindTooltip(OBSTACLE_TYPES[o.type] || 'Obstacle'))).addTo(state.miniMap);
+}
+
+// ---- Fiche balade : carte, tracé, profil, hors-ligne (toutes sources) ----
+async function setupWalkSheet(item) {
+  state.profileRO?.disconnect();
+  state.profileMarker = null;
+  state.walkData = null;
+  showOfflineState(item);
+  Store.obstacles().then((o) => { state.obstacles = o; if (currentItem?.id === item.id && $('#obstacles')) { $('#obstacles').innerHTML = obstaclesHtml(item); drawObstacleMarkers(item); } }).catch(() => {});
+  if (typeof L !== 'undefined' && $('#mini-map')) {
+    state.miniMap?.remove();
+    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false })
+      .setView([item.lat, item.lon], 14);
+    tileLayer().addTo(state.miniMap);
+    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji || '🌲'), keyboard: false })
+      .bindTooltip(item.source === 'osm-trail' ? 'Accès le plus proche' : 'Départ').addTo(state.miniMap);
+    if (item.parking?.lat) L.marker([item.parking.lat, item.parking.lon], { icon: pinIcon('P', 'parking'), keyboard: false }).addTo(state.miniMap);
+    drawObstacleMarkers(item);
+    setTimeout(() => state.miniMap?.invalidateSize(), 80);
+  }
+  const id = item.id;
+  const noProfile = (msg) => {
+    if ($('#profile')) $('#profile').innerHTML = `<p class="help">${msg}</p>`;
+    if ($('#trail-slope')?.textContent === '…') $('#trail-slope').textContent = '—';
+    if ($('#trail-climb')?.textContent === '…') $('#trail-climb').textContent = '—';
+  };
+  try {
+    const data = await walkData(item);
+    if (currentItem?.id !== id) return;
+    state.walkData = { id, ...data };
+    if (state.miniMap && data.lines.length) {
+      const layer = L.featureGroup(data.lines.map((l) => L.polyline(l, { color: '#d4ff3a', weight: 5 }))).addTo(state.miniMap);
+      state.miniMap.fitBounds(layer.getBounds(), { padding: [16, 16] });
+    }
+    if (!data.lines.length) return noProfile('Tracé non disponible pour cette balade.');
+    const prof = data.profile || await buildProfile(data.lines).catch(() => null);
+    if (currentItem?.id !== id) return;
+    state.walkData.profile = prof;
+    if (!prof) return noProfile('Profil indisponible (altimétrie IGN injoignable).');
+    prof.stats = profileStats(prof);
+    renderProfile(prof);
+    const st = prof.stats;
+    if ($('#trail-slope')) $('#trail-slope').textContent = `${Math.round(st.max)} %`;
+    if ($('#trail-climb')) $('#trail-climb').textContent = `${Math.round(st.climb)} m`;
+    if (item.source === 'osm-trail') {
+      ls.set(`rs:slope:${item.osmRel}`, st.max);
+      const t = state.trails.find((x) => x.id === id);
+      if (t) { t.slope = Math.round(st.max); t.level = slopeAdjust(t.evalLevel, st.max); renderWalks(); }
+    }
+    // Favori enregistré avant cette version : on complète la copie hors-ligne
+    if (Favs.has(id) && !data.offline) saveWalkOffline(item).then(() => showOfflineState(item)).catch(() => {});
+  } catch {
+    if (currentItem?.id === id) noProfile('Tracé indisponible hors ligne. Ajoutez la balade aux favoris pour la garder sans réseau.');
+  }
+}
+
+/* =====================================================================
+   13. AGENDA × LIEUX : où se passe chaque sortie, et ce lieu est-il accessible ?
+   Chaque événement OpenAgenda est rapproché d'un lieu OSM (même nom à moins de 1,5 km, ou à moins de 40 m).
+   ===================================================================== */
+let placeMemo = { n: -1, map: new Map() };
+function placeForEvent(e) {
+  if (!state.places.length) return null;
+  if (placeMemo.n !== state.places.length) placeMemo = { n: state.places.length, map: new Map() };
+  if (placeMemo.map.has(e.id)) return placeMemo.map.get(e.id);
+  const vn = norm(e.venue || '');
+  const pos = Number.isFinite(+e.lat) && Number.isFinite(+e.lon) && e.lat !== null ? { lat: +e.lat, lon: +e.lon } : null;
+  let best = null;
+  for (const p of state.places) {
+    const pn = norm(p.title);
+    if (!pn) continue;
+    const nameHit = vn.length > 3 && pn.length > 3 && (vn.includes(pn) || pn.includes(vn));
+    const d = pos && Number.isFinite(p.lat) ? metres(pos, p) : Infinity;
+    if ((nameHit && (d < 1500 || !pos)) || d < 40) {
+      const score = (nameHit ? 0 : 5000) + (Number.isFinite(d) ? d : 1000);
+      if (!best || score < best.score) best = { p, score };
+    }
+  }
+  placeMemo.map.set(e.id, best?.p || null);
+  return best?.p || null;
+}
+
+// 'verified' (confirmé en fauteuil par la communauté) | 'yes' | 'limited' | 'no' | null (lieu inconnu)
+function venueAccess(e) {
+  const p = placeForEvent(e);
+  if (!p) return null;
+  if (confirmCount(p) >= CONFIRMATIONS_FOR_COMMUNITY_BADGE) return 'verified';
+  return ['yes', 'limited', 'no'].includes(p.wheelchair) ? p.wheelchair : 'unknown';
+}
+
+const eventAccessible = (e) => e.declaredMI || trustOf(e) === 'communaute' || ['verified', 'yes', 'limited'].includes(venueAccess(e));
+
+function venueBadge(e) {
+  const a = venueAccess(e);
+  const b = {
+    verified: ['trust-community', '🏅', 'Lieu vérifié en fauteuil'],
+    yes: ['ok', '♿', 'Lieu accessible (OSM)'],
+    limited: ['warn', '♿', 'Lieu partiellement accessible'],
+    no: ['no', '⛔', 'Lieu non accessible (OSM)'],
+  }[a];
+  return b ? `<li><span class="badge ${b[0]}"><span aria-hidden="true">${b[1]}</span> ${b[2]}</span></li>` : '';
+}
+
+function venueLine(e) {
+  const p = placeForEvent(e);
+  if (!p) return '';
+  const w = wheelOf(p);
+  return `<p class="sheet-meta">🏛 Lieu : <a href="#place/${encodeURIComponent(p.id)}">${esc(p.title)}</a> · <span class="badge ${w.cls}">${w.ico} ${w.txt}</span>${confirmCount(p) ? ' · 🏅 vérifié en fauteuil' : ''}</p>`;
+}
+
+function eventsAtPlaceHtml(p) {
+  const now = new Date();
+  const list = state.events.filter((e) => (!e.end || e.end >= now) && placeForEvent(e)?.id === p.id).sort((a, b) => a.start - b.start).slice(0, 6);
+  if (!list.length) return '';
+  return `<section class="sheet-section" aria-labelledby="here-h"><h3 id="here-h">Prochaines sorties ici</h3>
+    <ul class="verify-list">${list.map((e) => `<li><a href="#event/${encodeURIComponent(e.id)}"><span><strong>${esc(e.title)}</strong>
+      <small>${esc(fmtDay.format(e.start))} · ${esc(fmtTime.format(e.start))}</small></span><span aria-hidden="true">›</span></a></li>`).join('')}</ul></section>`;
+}
+
+
+/* =====================================================================
+   14. ERGONOMIE « UNE MAIN » : tiroir de filtres qui monte du bas (mobile)
+   Sur petit écran, les filtres de l'onglet courant quittent le haut de la page et s'ouvrent
+   dans un tiroir à portée de pouce, via la barre « Filtres » posée au-dessus des onglets.
+   Les éléments sont déplacés (pas copiés) : leurs écouteurs et leur état restent intacts.
+   ===================================================================== */
+function activeFilterBox() {
+  if (!$('#panel-sorties').hidden) return $(`#panel-sorties [data-filters="${$('#places-view').hidden ? 'agenda' : 'places'}"]`);
+  if (!$('#panel-balades').hidden) return $('#panel-balades [data-filters="balades"]');
+  return null;
+}
+
+function activeFilterCount() {
+  if (!$('#panel-balades').hidden) return (state.equip !== 'all') + state.walkFavOnly;
+  if (!$('#panel-sorties').hidden && !$('#places-view').hidden) return (state.pcat !== 'all') + state.pStyles.size + state.pAccess + state.pFav;
+  return state.filters.size + state.styles.size;
+}
+
+function updateDock() {
+  const dock = $('#dock');
+  if (!dock) return;
+  const box = activeFilterBox();
+  dock.hidden = !box;
+  if (!box) return;
+  const n = activeFilterCount();
+  $('#dock-count').textContent = n ? String(n) : '';
+  $('#dock-count').hidden = !n;
+  $('#dock-filters').setAttribute('aria-label', `Filtres${n ? ` (${n} actif${n > 1 ? 's' : ''})` : ''}`);
+  // Bouton Liste / Carte du dock : seulement là où une carte existe
+  const mapBtn = !$('#panel-balades').hidden ? $('#view-map') : !$('#places-view').hidden && !$('#panel-sorties').hidden ? $('#pview-map') : null;
+  $('#dock-view').hidden = !mapBtn;
+  if (mapBtn) {
+    const onMap = mapBtn.getAttribute('aria-pressed') === 'true';
+    $('#dock-view').textContent = onMap ? '☰ Liste' : '🗺️ Carte';
+  }
+}
+
+function setupFilterSheet() {
+  const dlg = $('#fsheet'), body = $('#fsheet-body');
+  let moved = null, home = null;
+  const open = () => {
+    const box = activeFilterBox();
+    if (!box) return;
+    home = document.createComment('filtres');
+    box.before(home);
+    body.append(box);
+    moved = box;
+    dlg.showModal();
+    box.querySelector('button, input, select')?.focus();
+  };
+  dlg.addEventListener('close', () => {
+    if (moved && home) { home.replaceWith(moved); moved = null; home = null; }
+    updateDock();
+    $('#dock-filters').focus();
+  });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  $('#fsheet-done').addEventListener('click', () => dlg.close());
+  $('#dock-filters').addEventListener('click', open);
+  $('#dock-view').addEventListener('click', () => {
+    const list = !$('#panel-balades').hidden ? ['#view-list', '#view-map'] : ['#pview-list', '#pview-map'];
+    const onMap = $(list[1]).getAttribute('aria-pressed') === 'true';
+    $(onMap ? list[0] : list[1]).click();
+    updateDock();
+  });
+  // Le compteur suit chaque changement de filtre, d'onglet ou de vue
+  document.addEventListener('click', (e) => { if (e.target.closest('.chip, [role="tab"], #sub-agenda, #sub-places, .view-toggle button')) setTimeout(updateDock, 0); });
+  document.addEventListener('change', (e) => { if (e.target.name === 'equip') updateDock(); });
+  window.addEventListener('hashchange', () => setTimeout(updateDock, 0));
+  // Dans le tiroir, le compteur du bouton « Voir les résultats » reflète la liste à jour
+  const countOf = () => (!$('#panel-balades').hidden ? $('#walks-count') : !$('#places-view').hidden ? $('#places-count') : $('#events-count'))?.textContent || '';
+  new MutationObserver(() => { $('#fsheet-done').textContent = `Voir les résultats${countOf() ? ` · ${countOf().split(' · ')[0]}` : ''}`; })
+    .observe($('#main'), { subtree: true, characterData: true, childList: true });
+  updateDock();
+}
 let currentItem = null;
 let lastFocus = null;
 
@@ -1742,50 +2388,7 @@ function openSheet(item) {
   $('#sheet-title').focus();
   maybeAskGps(item);
 
-  if (isWalk && item.source === 'geotrek' && typeof L !== 'undefined') {
-    state.miniMap?.remove();
-    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 14);
-    tileLayer().addTo(state.miniMap);
-    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji), keyboard: false }).bindTooltip('Départ').addTo(state.miniMap);
-    setTimeout(() => state.miniMap?.invalidateSize(), 80);
-    const id = item.id;
-    fetch(`${item.gtApi}/trek/${item.gtId}/?language=fr&format=geojson&fields=id`).then((r) => r.json()).then((f) => {
-      if (currentItem?.id !== id || !state.miniMap) return;
-      const geom = f.geometry || f.features?.[0]?.geometry;
-      const lines = geom?.type === 'MultiLineString' ? geom.coordinates : geom?.type === 'LineString' ? [geom.coordinates] : [];
-      if (!lines.length) return;
-      const layer = L.featureGroup(lines.map((l) => L.polyline(l.map((c) => [c[1], c[0]]), { color: '#d4ff3a', weight: 5 }))).addTo(state.miniMap);
-      state.miniMap.fitBounds(layer.getBounds(), { padding: [16, 16] });
-    }).catch(() => {});
-  } else if (isWalk && item.source === 'osm-trail' && typeof L !== 'undefined') {
-    state.miniMap?.remove();
-    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 14);
-    tileLayer().addTo(state.miniMap);
-    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji), keyboard: false }).bindTooltip('Accès le plus proche').addTo(state.miniMap);
-    setTimeout(() => state.miniMap?.invalidateSize(), 80);
-    const id = item.id;
-    trailDetails(item).then(async ({ lines }) => {
-      if (currentItem?.id !== id || !state.miniMap) return;
-      const layer = L.featureGroup(lines.map((l) => L.polyline(l, { color: '#d4ff3a', weight: 5 }))).addTo(state.miniMap);
-      if (lines.length) state.miniMap.fitBounds(layer.getBounds(), { padding: [16, 16] });
-      const sl = await trailSlope(lines).catch(() => null);
-      if (!sl || currentItem?.id !== id) { if ($('#trail-slope')?.textContent === '…') $('#trail-slope').textContent = '—'; $('#trail-climb').textContent = '—'; return; }
-      ls.set(`rs:slope:${item.osmRel}`, sl.max);
-      $('#trail-slope').textContent = `${Math.round(sl.max)} %`;
-      $('#trail-climb').textContent = `${Math.round(sl.climb)} m`;
-      const t = state.trails.find((x) => x.id === id);
-      if (t) { t.slope = Math.round(sl.max); t.level = slopeAdjust(t.evalLevel, sl.max); renderWalks(); }
-    }).catch(() => { if ($('#trail-slope')) { $('#trail-slope').textContent = '—'; $('#trail-climb').textContent = '—'; } });
-  } else if (isWalk && typeof L !== 'undefined') {
-    state.miniMap?.remove();
-    state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false }).setView([item.lat, item.lon], 15);
-    tileLayer().addTo(state.miniMap);
-    const pts = item.route?.length > 1 ? item.route : [[item.lat, item.lon]];
-    if (pts.length > 1) L.polyline(pts, { color: '#d4ff3a', weight: 6 }).addTo(state.miniMap);
-    L.marker([item.lat, item.lon], { icon: pinIcon(item.emoji || '🌲'), keyboard: false }).addTo(state.miniMap);
-    if (item.parking?.lat) L.marker([item.parking.lat, item.parking.lon], { icon: pinIcon('P', 'parking'), keyboard: false }).addTo(state.miniMap);
-    setTimeout(() => { state.miniMap.invalidateSize(); if (pts.length > 1) state.miniMap.fitBounds(pts, { padding: [20, 20] }); }, 80);
-  }
+  if (isWalk) setupWalkSheet(item);
 }
 
 let sheetFromLink = false; // true = fiche ouverte depuis un onglet par un lien #event/… (voir bind → hashchange)
@@ -1806,7 +2409,20 @@ async function onSheetAction(act) {
     b.setAttribute('aria-pressed', String(on));
     b.textContent = `⭐ ${on ? 'Favori' : 'Favoris'}`;
     renderEvents(); renderWalks(); renderPlaces();
+    if (kindOf(item) === 'walk') {
+      if (on) {
+        $('#offline-state') && ($('#offline-state').textContent = '⏳ Enregistrement pour le hors-ligne…');
+        saveWalkOffline(item)
+          .then(() => { toast('📶 Balade disponible hors ligne'); if (currentItem?.id === item.id) showOfflineState(item); })
+          .catch(() => toast('Hors-ligne : tracé indisponible pour le moment'));
+      } else {
+        IDB.del(`walk:${item.id}`).then(() => { if (currentItem?.id === item.id) showOfflineState(item); });
+      }
+    }
   }
+
+  if (act === 'gpx') return downloadGpx(item);
+  if (act === 'obs-zoom') return;
 
   if (act === 'share') {
     const type = kindOf(item);
@@ -1985,6 +2601,7 @@ const THEMES = [
   { id: 'dark', icon: '🌙', label: 'sombre', color: '#0b0b10' },
   { id: 'light', icon: '☀️', label: 'clair', color: '#f6f6f9' },
   { id: 'contrast', icon: '◐', label: 'contraste élevé', color: '#000000' },
+  { id: 'sun', icon: '🔆', label: 'plein soleil (lisibilité maximale en extérieur)', color: '#ffffff' },
 ];
 function applyTheme(id) {
   const t = THEMES.find((x) => x.id === id) || THEMES[0];
@@ -2100,6 +2717,8 @@ function bind() {
     const b = e.target.closest('[data-act]');
     if (b) onSheetAction(b.dataset.act);
   });
+  $('#sheet-content').addEventListener('submit', (e) => { if (e.target.id === 'obstacle-form') onObstacleSubmit(e); });
+  setupFilterSheet();
 
   // Proposer / Vérifier
   $('#mode-add').addEventListener('click', () => setMode('add'));
@@ -2160,6 +2779,7 @@ async function init() {
     : '📱 Les fiches sont enregistrées sur cet appareil (partage global possible via Supabase).';
 
   [state.userItems, state.confirmations] = await Promise.all([Store.listItems(), Store.confirmations()]);
+  Store.obstacles().then((o) => { state.obstacles = o; renderWalks(); }).catch(() => {});
   renderWalks();
   await loadEvents();
 

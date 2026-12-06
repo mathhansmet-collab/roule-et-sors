@@ -15,7 +15,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=18">
+  <link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -69,7 +69,9 @@
       <div id="agenda-view">
       <div id="source-banner" class="banner" role="note"></div>
 
+      <div class="filters" data-filters="agenda">
       <div class="chips" role="group" aria-label="Filtres rapides">
+        <button type="button" class="chip" data-filter="venue" aria-pressed="false">♿ Lieu accessible</button>
         <button type="button" class="chip" data-filter="tonight" aria-pressed="false">🌙 Ce soir</button>
         <button type="button" class="chip" data-filter="weekend" aria-pressed="false">🎉 Ce week-end</button>
         <button type="button" class="chip" data-filter="companion" aria-pressed="false">🤝 Gratuit accompagnant</button>
@@ -88,6 +90,7 @@
         <button type="button" class="chip" data-style="reggae" aria-pressed="false">🌴 Reggae / Dub</button>
         <button type="button" class="chip" data-style="metal" aria-pressed="false">🤘 Métal</button>
       </div>
+      </div>
 
       <p id="events-count" class="count" aria-live="polite"></p>
       <div id="events-list" class="grid" aria-busy="false"></div>
@@ -99,6 +102,7 @@
           <span aria-hidden="true">🗺️</span>
           <span>Bars, salles de concert, expos et théâtres d'après <strong>OpenStreetMap</strong>. L'accès fauteuil vient des contributeurs OSM : confirmez-le sur place avec ✅.</span>
         </div>
+        <div class="filters" data-filters="places">
         <div class="chips" role="group" aria-label="Type de lieu">
           <button type="button" class="chip" data-pcat="all" aria-pressed="true">Tous</button>
           <button type="button" class="chip" data-pcat="bar" aria-pressed="false">🍻 Bars &amp; clubs</button>
@@ -128,6 +132,7 @@
             <button type="button" class="chip" id="p-fav" aria-pressed="false">⭐ Favoris</button>
           </div>
         </div>
+        </div>
         <p id="places-count" class="count" aria-live="polite"></p>
         <div id="places-list" class="grid"></div>
         <div id="places-map" class="map" hidden role="region" aria-label="Carte des bars et salles"></div>
@@ -151,6 +156,7 @@
       </div>
       <p class="help">Tous les itinéraires balisés d'OpenStreetMap (GR, PR, sentiers locaux, voies vertes), partout en France, évalués tronçon par tronçon (revêtement, marches, difficulté, pente IGN). En plus : les randos accessibles vérifiées par les parcs nationaux et départements (Geotrek) 🏛.</p>
 
+      <div class="filters" data-filters="balades">
       <fieldset class="segmented equip" aria-describedby="equip-help">
         <legend class="sr-only">Mon équipement</legend>
         <input type="radio" name="equip" id="eq-all" value="all" checked>
@@ -172,6 +178,7 @@
           <button type="button" id="view-map" aria-pressed="false">🗺️ Carte</button>
         </div>
         <button type="button" class="chip" id="walk-fav-filter" aria-pressed="false">⭐ Favoris</button>
+      </div>
       </div>
 
       <p id="walks-count" class="count" aria-live="polite"></p>
@@ -335,6 +342,20 @@
   </main>
 
   <!-- ============ BARRE D'ONGLETS ============ -->
+  <!-- ============ BARRE « UNE MAIN » (mobile) : filtres + carte à portée de pouce ============ -->
+  <div id="dock" class="dock" hidden>
+    <button type="button" id="dock-filters" class="btn dock-btn" aria-haspopup="dialog">⚙️ Filtres <span id="dock-count" class="dock-count" hidden></span></button>
+    <button type="button" id="dock-view" class="btn dock-btn" hidden>🗺️ Carte</button>
+  </div>
+  <dialog id="fsheet" class="fsheet" aria-labelledby="fsheet-title">
+    <div class="fsheet-inner">
+      <div class="fsheet-grip" aria-hidden="true"></div>
+      <h2 id="fsheet-title" class="fsheet-title">Filtres</h2>
+      <div id="fsheet-body"></div>
+      <button type="button" id="fsheet-done" class="btn btn-primary btn-block">Voir les résultats</button>
+    </div>
+  </dialog>
+
   <nav class="tabbar" aria-label="Navigation principale">
     <div role="tablist" aria-label="Sections">
       <button role="tab" id="tab-sorties" aria-controls="panel-sorties" aria-selected="true" data-tab="sorties">
@@ -375,6 +396,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=18" type="module"></script>
+  <script src="app.js?v=20" type="module"></script>
 </body>
 </html>

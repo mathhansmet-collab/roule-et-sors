@@ -3,7 +3,7 @@
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
    - APIs (OpenAgenda, Nominatim, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v19'; // [Maintenance 06/12/2026]
+const VERSION = 'rs-v20'; // [Maintenance 06/12/2026]
 const SHELL = [
   './',
   './index.html',
@@ -37,7 +37,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== TILE_CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== TILE_CACHE && k !== 'rs-tiles-fav').map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -60,7 +60,8 @@ self.addEventListener('fetch', (e) => {
   if (url.hostname.endsWith('tile.openstreetmap.org')) {
     e.respondWith(
       caches.open(TILE_CACHE).then(async (c) => {
-        const hit = await c.match(req);
+        // Tuiles des balades favorites (enregistrées par la page pour le hors-ligne) : jamais purgées
+        const hit = (await c.match(req)) || (await caches.open('rs-tiles-fav').then((f) => f.match(req.url)).catch(() => null));
         if (hit) return hit;
         try {
           const res = await fetch(req);
