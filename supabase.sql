@@ -119,3 +119,31 @@ end $$;
 drop trigger if exists rs_obstacles_guard on public.rs_obstacles;
 create trigger rs_obstacles_guard before insert on public.rs_obstacles
   for each row execute function public.rs_obstacles_guard();
+
+-- =====================================================================
+-- Événements : tarif, billetterie et accompagnant en vraies colonnes
+-- (jusqu'ici rangés dans data->price / data->ticketUrl / data->pmr->companionFree)
+-- Relançable sans risque.
+-- =====================================================================
+alter table public.rs_items
+  add column if not exists tarif text,
+  add column if not exists billetterie_url text,
+  add column if not exists gratuit_accompagnant boolean not null default false;
+
+do $$ begin
+  alter table public.rs_items add constraint rs_items_tarif_len
+    check (tarif is null or char_length(tarif) <= 60);
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+  -- uniquement http(s), sans espace ni caractère HTML : bloque javascript:, data:… (XSS)
+  alter table public.rs_items add constraint rs_items_billetterie_url_ok
+    check (billetterie_url is null or (billetterie_url ~* '^https?://[^[:space:]<>"'']+$' and char_length(billetterie_url) <= 500));
+exception when duplicate_object then null; end $$;
+
+-- Reprise des événements déjà proposés
+update public.rs_items set
+  tarif = nullif(left(data->>'price', 60), ''),
+  billetterie_url = case when data->>'ticketUrl' ~* '^https?://[^[:space:]<>"'']+$' and char_length(data->>'ticketUrl') <= 500 then data->>'ticketUrl' end,
+  gratuit_accompagnant = coalesce((data #>> '{pmr,companionFree}')::boolean, false)
+where kind = 'event' and tarif is null and billetterie_url is null and gratuit_accompagnant = false;

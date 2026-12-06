@@ -283,8 +283,10 @@ const Store = {
   // Fiches ajoutées par la communauté : kind = 'event' | 'walk'
   async listItems() {
     if (this.backend === 'supabase') {
-      const { data, error } = await this.sb.from('rs_items').select('id, kind, data, created_at').order('created_at', { ascending: false }).limit(500);
-      if (!error) return data.map((r) => ({ ...r.data, id: `sb-${r.id}`, kind: r.kind, source: 'user' }));
+      const { data, error } = await this.sb.from('rs_items')
+        .select('id, kind, data, created_at, tarif, billetterie_url, gratuit_accompagnant')
+        .order('created_at', { ascending: false }).limit(500);
+      if (!error) return data.map(fromRow);
       console.warn('[Supabase] lecture', error);
     }
     return ls.get('rs:items', []);
@@ -292,7 +294,7 @@ const Store = {
 
   async addItem(kind, data) {
     if (this.backend === 'supabase') {
-      const { data: row, error } = await this.sb.from('rs_items').insert({ kind, city: data.city, data }).select('id').single();
+      const { data: row, error } = await this.sb.from('rs_items').insert({ kind, city: data.city, data, ...eventColumns(kind, data) }).select('id').single();
       if (error) throw error;
       return `sb-${row.id}`;
     }
@@ -652,6 +654,7 @@ function eventCard(e) {
         ${venueBadge(e)}
         <li><span class="badge ${TRI[e.pmr?.stage]?.cls || 'warn'}">👁 Scène : ${esc((TRI[e.pmr?.stage] || TRI.averifier).txt)}</span></li>
         <li><span class="badge ${TRI[e.pmr?.toilets]?.cls || 'warn'}">🚻 WC PMR : ${esc((TRI[e.pmr?.toilets] || TRI.averifier).txt)}</span></li>
+        ${li(priceBadge(e))}
         ${e.pmr?.companionFree === true ? `<li>${companionBadge(true)}</li>` : ''}
       </ul>
     </div>
@@ -1575,9 +1578,91 @@ function confirmHtml(item) {
   </div>`;
 }
 
+
+/* ---------------------------------------------------------------------
+   TARIF, BILLETTERIE, ACCOMPAGNANT
+   Supabase (rs_items) : colonnes tarif / billetterie_url / gratuit_accompagnant.
+   Les anciennes fiches gardent aussi ces infos dans data (price, ticketUrl, pmr.companionFree) :
+   la colonne est prioritaire, le JSON sert de repli.
+   --------------------------------------------------------------------- */
+function eventColumns(kind, d) {
+  if (kind !== 'event') return {};
+  return {
+    tarif: (d.price || '').trim().slice(0, 60) || null,
+    billetterie_url: ticketUrl(d.ticketUrl) || null,
+    gratuit_accompagnant: d.pmr?.companionFree === true,
+  };
+}
+
+function fromRow(r) {
+  const d = r.data || {};
+  const item = { ...d, id: `sb-${r.id}`, kind: r.kind, source: 'user' };
+  if (r.kind === 'event') {
+    item.price = r.tarif ?? d.price ?? '';
+    item.ticketUrl = r.billetterie_url ?? d.ticketUrl ?? '';
+    // Case non cochée = « non renseigné » (et non « payant ») : on garde l'info d'origine
+    item.pmr = { ...(d.pmr || {}), companionFree: r.gratuit_accompagnant === true ? true : (d.pmr?.companionFree ?? null) };
+  }
+  return item;
+}
+
+// Lien de billetterie : http(s) uniquement, sans espace ni caractère HTML (javascript:, data:… refusés)
+function ticketUrl(u) {
+  const v = String(u || '').trim();
+  if (!/^https?:\/\/[^\s<>"']+$/i.test(v) || v.length > 500) return '';
+  return safeUrl(v);
+}
+
+// Analyse du tarif saisi : 'free' | 'amount' | 'text' | 'none'
+const fmtEuroInt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+const fmtEuroDec = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtEuro = { format: (n) => (Number.isInteger(n) ? fmtEuroInt : fmtEuroDec).format(n) }; // 15 € · 12,50 €
+function priceInfo(raw) {
+  const full = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!full) return { kind: 'none', label: 'Tarif non renseigné', full };
+  const t = full.toLowerCase();
+  if (/^0+([.,]0+)?\s*(€|eur|euros?)?$/.test(t) || /^(gratuit|gratuite|free|entr[ée]e libre|libre|offert)\b/.test(t)) {
+    return { kind: 'free', label: 'Gratuit', full };
+  }
+  const num = (x) => parseFloat(x.replace(',', '.'));
+  let m = t.match(/^(\d+(?:[.,]\d{1,2})?)\s*(€|eur|euros?)?$/);
+  if (m) return { kind: 'amount', label: fmtEuro.format(num(m[1])), full };
+  m = t.match(/^(?:de\s+)?(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros?)?\s*(?:-|–|à)\s*(\d+(?:[.,]\d{1,2})?)\s*(€|eur|euros?)?$/);
+  if (m) return { kind: 'amount', label: `${fmtEuro.format(num(m[1])).replace(/\s?€/, '')} – ${fmtEuro.format(num(m[2]))}`, full };
+  // Montant suivi d'une précision (« 15€ - accompagnant gratuit ») : montant formaté, précision dans la fiche
+  m = t.match(/^(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur\b|euros?\b)/);
+  if (m) return { kind: 'text', label: fmtEuro.format(num(m[1])), full };
+  // Texte libre (ex. conditions OpenAgenda) : version courte sur la carte, texte complet dans la fiche
+  return { kind: 'text', label: full.length > 34 ? `${full.slice(0, 32)}…` : full, full };
+}
+
+function priceBadge(e, { inSheet = false } = {}) {
+  const p = priceInfo(e.price);
+  if (p.kind === 'free') return '<span class="badge price-free"><span aria-hidden="true">🎉</span> Gratuit</span>';
+  if (p.kind === 'amount') return `<span class="badge price-amount"><span aria-hidden="true">💶</span> ${esc(p.label)}</span>`;
+  if (p.kind === 'text') return `<span class="badge price-amount" title="${esc(p.full)}"><span aria-hidden="true">💶</span> ${esc(p.label)}</span>`;
+  return inSheet ? '<span class="badge price-none">Tarif non renseigné</span>' : '';
+}
+
+function ticketBlock(url, price) {
+  if (url) {
+    let host = '';
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* lien déjà validé */ }
+    return `<p class="ticket-cta">
+      <a class="btn btn-ticket btn-block" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
+        🎟 Billetterie officielle / Réserver<span class="sr-only"> (s'ouvre dans un nouvel onglet)</span>
+      </a>
+      ${host ? `<span class="help">Site : ${esc(host)}</span>` : ''}
+    </p>`;
+  }
+  if (price.kind === 'free') return '<p class="free-note"><span aria-hidden="true">✅</span> Entrée libre (pas de réservation en ligne indiquée)</p>';
+  return '';
+}
+
 function eventSheet(e) {
   const c = CATS[e.category] || CATS.autre;
-  const ticket = safeUrl(e.ticketUrl);
+  const ticket = ticketUrl(e.ticketUrl);
+  const price = priceInfo(e.price);
   const dateTxt = e.end && !sameDay(e.start, e.end) && e.end - e.start > 36 * 3600e3
     ? `Du ${fmtDay.format(e.start)} au ${fmtDay.format(e.end)}`
     : fmtFull.format(e.start);
@@ -1589,7 +1674,12 @@ function eventSheet(e) {
     <p class="sheet-meta">🗓 ${esc(dateTxt)}</p>
     <p class="sheet-meta">📍 ${esc([e.venue, e.address, e.city].filter(Boolean).join(', '))}</p>
     ${venueLine(e)}
-    ${e.price ? `<p class="sheet-meta">💶 ${esc(e.price)}</p>` : ''}
+    <ul class="badges price-row" aria-label="Tarif">
+      ${li(priceBadge(e, { inSheet: true }))}
+      ${e.pmr?.companionFree === true ? li(companionBadge(true)) : ''}
+    </ul>
+    ${price.kind === 'text' && price.full.length > price.label.length ? `<p class="sheet-meta">💶 ${esc(price.full)}</p>` : ''}
+    ${ticketBlock(ticket, price)}
     <ul class="badges">${li(trustBadge(e))}</ul>
     ${e.source === 'demo' ? '<p class="demo-flag">🧪 Fiche de démonstration : ces informations sont fictives.</p>' : ''}
 
@@ -1601,10 +1691,9 @@ function eventSheet(e) {
         ${e.source === 'openagenda' ? `<div class="truth-row"><dt>♿ Accès fauteuil (organisateur)</dt><dd>${triBadge(e.declaredMI ? 'oui' : 'averifier')}</dd></div>` : ''}
         <div class="truth-row"><dt>👁 Visibilité scène / plateforme PMR</dt><dd>${triBadge(e.pmr?.stage)}</dd></div>
         <div class="truth-row"><dt>🚻 Toilettes PMR ouvertes en soirée</dt><dd>${triBadge(e.pmr?.toilets)}</dd></div>
-        <div class="truth-row"><dt>🎟 Tarif &amp; accompagnant</dt><dd>${companionBadge(e.pmr?.companionFree)}</dd></div>
+        <div class="truth-row"><dt>🎟 Tarif &amp; accompagnant</dt><dd class="dd-badges">${priceBadge(e, { inSheet: true })} ${companionBadge(e.pmr?.companionFree)}</dd></div>
         <div class="truth-row"><dt>🏅 Niveau de confiance</dt><dd>${trustBadge(e, { inSheet: true })}</dd></div>
       </dl>
-      ${ticket ? `<p><a class="btn btn-ghost btn-block" href="${esc(ticket)}" target="_blank" rel="noopener">🎟 Billetterie PMR<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
       ${confirmHtml(e)}
     </section>
 
@@ -2508,7 +2597,7 @@ async function onSubmit(ev) {
   if (!v('title')) errors.push(['title', 'Indiquez un nom']);
   if (!v('city')) errors.push(['city', 'Indiquez une ville']);
   if (kind === 'event' && !v('date')) errors.push(['date', 'Indiquez la date et l\'heure']);
-  if (kind === 'event' && v('ticket') && !safeUrl(v('ticket'))) errors.push(['ticket', 'Le lien billetterie doit commencer par https://']);
+  if (kind === 'event' && v('ticket') && !ticketUrl(v('ticket'))) errors.push(['ticket', 'Le lien billetterie doit être une adresse web complète (https://…)']);
   if (kind === 'walk' && !(+v('distance') > 0)) errors.push(['distance', 'Indiquez la distance en km']);
   if (kind === 'walk' && v('slope') === '') errors.push(['slope', 'Indiquez la pente maximale']);
   showErrors(form, errors);
@@ -2529,7 +2618,7 @@ async function onSubmit(ev) {
       description: v('description').slice(0, 800), trustBase: 'communaute', createdAt: new Date().toISOString(),
     };
     const data = kind === 'event'
-      ? { ...common, category: v('category') || 'autre', start: new Date(v('date')).toISOString(), price: v('price'), ticketUrl: safeUrl(v('ticket')),
+      ? { ...common, category: v('category') || 'autre', start: new Date(v('date')).toISOString(), price: v('price').slice(0, 60), ticketUrl: ticketUrl(v('ticket')),
           pmr: { stage: v('stage') || 'averifier', toilets: v('toilets') || 'averifier', companionFree: fd.get('companion') === 'on' ? true : null } }
       : { ...common, distance: +v('distance'), slope: +v('slope'), surface: v('surface'), level: v('level'),
           benches: fd.get('benches') === 'on', wc: fd.get('wc') === 'on',

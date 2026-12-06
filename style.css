@@ -613,3 +613,24 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 [data-theme="sun"] .ps { stroke-width: 5; }
 [data-theme="sun"] .ps.ok { stroke: #00632b; } [data-theme="sun"] .ps.warn { stroke: #8a5200; } [data-theme="sun"] .ps.no { stroke: #a30000; }
 [data-theme="sun"] .obstacle { border-width: 2px; }
+
+/* ---------- Tarif & billetterie ---------- */
+.badge.price-free { background: #1fbf5f; color: #04140a; font-size: .85rem; }
+.badge.price-amount { background: var(--bg-elev-2); color: var(--text); border: 1px solid var(--line); }
+.badge.price-none { background: transparent; color: var(--text-dim); border: 1px dashed var(--line); font-weight: 600; }
+.price-row { margin-top: 10px; }
+.price-row .badge { font-size: .95rem; padding: 6px 12px; }
+.dd-badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.ticket-cta { display: grid; gap: 4px; margin: 12px 0 0; }
+.btn-ticket {
+  min-height: 56px; font-size: 1.05rem; background: var(--accent-2); color: #fff;
+  border: 2px solid transparent; box-shadow: var(--shadow);
+}
+.btn-ticket:hover { filter: brightness(1.08); }
+.free-note {
+  margin: 12px 0 0; padding: 12px 14px; border-radius: 14px; font-weight: 700;
+  background: var(--ok-bg); color: var(--ok); border: 1px solid currentColor;
+}
+[data-theme="sun"] .badge.price-free { background: #00632b; color: #fff; }
+[data-theme="sun"] .btn-ticket { background: #8a0049; border-color: #000; }
+[data-theme="contrast"] .badge.price-free { background: #00ff66; color: #000; }
