@@ -27,11 +27,25 @@ const OPENAGENDA_AGENDA_UID = OPENAGENDA_AGENDA_UIDS[0];
 
 // Annuaire « Bars & salles » : OpenStreetMap via l'API Overpass (gratuite, sans clé).
 // Plusieurs serveurs : si l'un est saturé (erreur 502/504 ou trop lent), on essaie le suivant.
+// [Maintenance 06/12/2026] Miroirs testés depuis le site : overpass-api.de ne répondait plus (délai dépassé),
+// private.coffee et dresel.systems répondaient en < 1 s. Ajout de dresel.systems (déjà utilisé par GPS PMR)
+// et mémorisation du dernier serveur qui a répondu (voir overpassOrder) pour ne plus attendre un serveur en panne.
 const OVERPASS_URLS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
+  'https://ovp.dresel.systems/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ];
+// Ordre d'essai : le dernier serveur qui a répondu passe en tête (mémorisé 6 h dans localStorage).
+const OVERPASS_GOOD_KEY = 'rs:overpassGood';
+function overpassOrder(list) {
+  let good = null;
+  try { const g = JSON.parse(localStorage.getItem(OVERPASS_GOOD_KEY)); if (g && Date.now() - g.t < 6 * 3600e3) good = g.url; } catch { /* navigation privée */ }
+  return good && list.includes(good) ? [good, ...list.filter((u) => u !== good)] : list;
+}
+function overpassRemember(url) {
+  try { localStorage.setItem(OVERPASS_GOOD_KEY, JSON.stringify({ url, t: Date.now() })); } catch { /* quota */ }
+}
 const PLACES_CACHE_HOURS = 24;
 
 // true  = n'afficher QUE les événements que l'organisateur a déclarés accessibles (accessibility[]=mi)
@@ -817,7 +831,8 @@ function renderWalks() {
    La pente réelle est calculée à l'ouverture de la fiche (altimétrie IGN).
    --------------------------------------------------------------------- */
 const TRAIL_CACHE_DAYS = 7;
-const TRAIL_SERVERS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+// [Maintenance] mêmes miroirs que l'annuaire ; VK Maps (maps.mail.ru, sans limite de requêtes) reste en tête pour les grosses requêtes
+const TRAIL_SERVERS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://ovp.dresel.systems/api/interpreter', 'https://overpass-api.de/api/interpreter'];
 const PAVED = /^(asphalt|concrete|concrete:plates|concrete:lanes|paving_stones|paved|metal|rubber|tartan|wood)$/;
 const COMPACT = /^(compacted|fine_gravel)$/;
 const ROUGH = /^(gravel|unpaved|ground|dirt|earth|grass|sand|mud|pebblestone|rock|stone|sett|cobblestone|unhewn_cobblestone|woodchips|grass_paver|shells)$/;
@@ -832,8 +847,11 @@ async function cityCenter(city) {
     if (r?.centre?.coordinates) pos = { lat: r.centre.coordinates[1], lon: r.centre.coordinates[0] };
   } catch { /* hors ligne */ }
   if (!pos) {
-    const [n] = await (await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=fr&q=${encodeURIComponent(city)}`)).json();
-    if (n) pos = { lat: +n.lat, lon: +n.lon };
+    // [Maintenance] secours Nominatim protégé : hors ligne, on renvoie null au lieu d'une exception non gérée
+    try {
+      const [n] = await (await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=fr&q=${encodeURIComponent(city)}`)).json();
+      if (n) pos = { lat: +n.lat, lon: +n.lon };
+    } catch { /* hors ligne */ }
   }
   if (pos) ls.set(key, pos);
   return pos;
@@ -855,13 +873,13 @@ out geom;`;
 // Interroge plusieurs serveurs, puis réessaie une fois après une pause (Overpass est souvent saturé)
 async function overpassTrails(query) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    for (const url of TRAIL_SERVERS) {
+    for (const url of overpassOrder(TRAIL_SERVERS)) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 90000);
       try {
         const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctrl.signal });
         const txt = await res.text();
-        if (res.ok && txt.trimStart().startsWith('{')) return JSON.parse(txt);
+        if (res.ok && txt.trimStart().startsWith('{')) { const json = JSON.parse(txt); overpassRemember(url); return json; }
       } catch { /* serveur suivant */ } finally { clearTimeout(timer); }
     }
     await new Promise((r) => setTimeout(r, 5000));
@@ -1065,6 +1083,7 @@ async function loadTrails(force = false) {
 // Géométrie + pente (IGN) d'un sentier, à l'ouverture de sa fiche
 async function trailDetails(w) {
   const center = await cityCenter(w.city);
+  if (!center) throw new Error('Ville introuvable'); // [Maintenance] évite « center is null » hors ligne
   const a = `around:${state.trailsRadius * 1000},${center.lat.toFixed(5)},${center.lon.toFixed(5)}`;
   const json = await overpassTrails(`[out:json][timeout:60];rel(${w.osmRel});way(r)(${a});out geom;`);
   const lines = (json.elements || []).filter((e) => e.geometry?.length > 1).map((e) => e.geometry.map((p) => [p.lat, p.lon]));
@@ -1200,13 +1219,18 @@ out center tags;`;
 
 async function overpassFetch(query, timeoutMs = 20000) {
   let lastErr;
-  for (const url of OVERPASS_URLS) {
+  // [Maintenance] le serveur qui a répondu en dernier est essayé d'abord : on n'attend plus
+  // à chaque visite le délai complet d'un miroir en panne avant de passer au suivant.
+  for (const url of overpassOrder(OVERPASS_URLS)) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctrl.signal });
       if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-      return await res.json();
+      const json = await res.json();
+      if (!Array.isArray(json?.elements)) throw new Error('Overpass : réponse invalide'); // remarque d'erreur / page HTML
+      overpassRemember(url);
+      return json;
     } catch (err) { lastErr = err; } finally { clearTimeout(timer); }
   }
   throw lastErr;
@@ -1764,6 +1788,7 @@ function openSheet(item) {
   }
 }
 
+let sheetFromLink = false; // true = fiche ouverte depuis un onglet par un lien #event/… (voir bind → hashchange)
 function closeSheet() {
   const dlg = $('#sheet');
   if (dlg.open) dlg.close();
@@ -2058,7 +2083,11 @@ function bind() {
     gpsAskedId = null;
     if ($('#gps-ask').open) $('#gps-ask').close();
     state.miniMap?.remove(); state.miniMap = null;
-    if (/^#(event|walk|place)\//.test(location.hash)) history.replaceState(null, '', `#${currentTab}`);
+    // [Maintenance Android] si la fiche a été ouverte par un lien (entrée ajoutée à l'historique), on revient en arrière :
+    // le bouton « Retour » physique/gestuel ne tombe plus sur une entrée en double (il fallait appuyer 2 fois pour quitter).
+    if (/^#(event|walk|place)\//.test(location.hash)) {
+      if (sheetFromLink) { sheetFromLink = false; history.back(); } else history.replaceState(null, '', `#${currentTab}`);
+    }
     lastFocus?.focus?.();
   });
   // Modale « lancer l'itinéraire dans GPS PMR ? »
@@ -2091,7 +2120,12 @@ function bind() {
     }, () => toast('Position refusée ou indisponible'), { enableHighAccuracy: true, timeout: 10000 });
   });
 
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', (e) => {
+    const fiche = /^#(event|walk|place)\//;
+    let oldHash = ''; try { oldHash = new URL(e.oldURL).hash; } catch { /* ancien navigateur */ }
+    sheetFromLink = fiche.test(location.hash) && !fiche.test(oldHash);
+    route();
+  });
 }
 
 function setupPWA() {

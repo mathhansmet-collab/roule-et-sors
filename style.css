@@ -472,3 +472,28 @@ main { outline: none; }
 .surface-bar .bar { display: block; height: 100%; }
 .surface-bar .paved { background: #2ecc71; } .surface-bar .compact { background: #4ea8ff; }
 .surface-bar .rough { background: #f5a524; } .surface-bar .unknown { background: #8a8a99; }
+
+/* =====================================================================
+   [Maintenance 06/12/2026] Ajustements iOS / Android / PC
+   (ajouts uniquement : aucune règle existante n'est modifiée)
+   ===================================================================== */
+/* iOS < 15.4 ne connaît pas dvh : valeur de secours placée AVANT la règle dvh déjà présente */
+@supports not (height: 100dvh) {
+  body { min-height: 100vh; }
+  .sheet-inner { max-height: 92vh; }
+  .ask { max-height: calc(100vh - 32px); }
+}
+/* iPhone en paysage (viewport-fit=cover) : le contenu ne passe plus sous l'encoche / la Dynamic Island */
+.topbar { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+.tabbar { padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+.panel { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+/* Carte : hauteur stable quand la barre d'adresse Safari/Chrome se replie (svh = petite fenêtre) */
+@supports (height: 1svh) { .map { height: min(65svh, 560px); } }
+/* La fiche défile seule : plus d'entraînement du fond (rebond iOS, pull-to-refresh Android) */
+.sheet-inner { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+/* Mobile : pas de flash gris au toucher, pas de délai de double-tap sur les commandes */
+a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+/* PC : pointeur « main » sur les cartes et onglets */
+@media (hover: hover) and (pointer: fine) {
+  .card, .tabbar [role="tab"] { cursor: pointer; }
+}
