@@ -634,3 +634,29 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 [data-theme="sun"] .badge.price-free { background: #00632b; color: #fff; }
 [data-theme="sun"] .btn-ticket { background: #8a0049; border-color: #000; }
 [data-theme="contrast"] .badge.price-free { background: #00ff66; color: #000; }
+
+/* ---------- Soirées du jour dans les lieux ---------- */
+.day-pick { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+.date-pick {
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg-elev); font-weight: 600;
+}
+.date-pick input { min-height: 40px; border: 0; background: transparent; color: inherit; font: inherit; }
+.chip-wide { display: block; width: 100%; margin-bottom: 10px; text-align: left; white-space: normal; }
+.place-wrap { display: flex; flex-direction: column; min-width: 0; }
+.place-wrap .card { flex: 1; }
+.place-wrap.has-actions .card { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.place-actions {
+  padding: 10px 12px 12px; background: var(--bg-elev); border: 1px solid var(--line); border-top: 0;
+  border-radius: 0 0 20px 20px;
+}
+.place-actions .btn { min-height: 52px; }
+.night { margin: 6px 0 2px; padding: 10px 12px; border-radius: 12px; background: var(--bg-elev-2); border-left: 4px solid var(--accent-2); }
+.night-title { margin: 0; font-weight: 800; font-size: .9rem; color: var(--accent-2); }
+.night-name { margin: 2px 0 4px; font-weight: 700; }
+.night .badges { margin-top: 2px; }
+.night-sheet { margin-bottom: 10px; display: grid; gap: 6px; }
+.no-night { font-size: .85rem; }
+[data-theme="sun"] .night { border: 2px solid #000; border-left-width: 6px; }
+[data-theme="sun"] .night-title { color: #8a0049; }
+[data-theme="sun"] .place-actions { border: 2px solid #000; border-top: 0; }

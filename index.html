@@ -15,7 +15,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=21">
+  <link rel="stylesheet" href="style.css?v=22">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -103,6 +103,13 @@
           <span>Bars, salles de concert, expos et théâtres d'après <strong>OpenStreetMap</strong>. L'accès fauteuil vient des contributeurs OSM : confirmez-le sur place avec ✅.</span>
         </div>
         <div class="filters" data-filters="places">
+        <div class="day-pick" role="group" aria-label="Jour de sortie">
+          <button type="button" class="chip" data-pday="0" aria-pressed="true">🌙 Ce soir</button>
+          <button type="button" class="chip" data-pday="1" aria-pressed="false">Demain</button>
+          <button type="button" class="chip" data-pday="sat" aria-pressed="false">Samedi</button>
+          <label class="date-pick"><span class="sr-only">Choisir une autre date</span>📅 <input type="date" id="p-date"></label>
+        </div>
+        <button type="button" class="chip chip-wide" id="p-night" aria-pressed="false">🎶 Seulement les lieux avec une soirée ce soir</button>
         <div class="chips" role="group" aria-label="Type de lieu">
           <button type="button" class="chip" data-pcat="all" aria-pressed="true">Tous</button>
           <button type="button" class="chip" data-pcat="bar" aria-pressed="false">🍻 Bars &amp; clubs</button>
@@ -396,6 +403,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=21" type="module"></script>
+  <script src="app.js?v=22" type="module"></script>
 </body>
 </html>

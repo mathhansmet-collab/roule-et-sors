@@ -534,6 +534,8 @@ const state = {
   placesStatus: 'idle', // 'idle' | 'loading' | 'ok' | 'error'
   pcat: 'all',
   pAccess: false,
+  pDay: (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; })(), // jour choisi dans « Bars & salles »
+  pNight: false, // n'afficher que les lieux qui ont une soirée musicale ce jour-là
   pStyles: new Set(), // styles musicaux choisis dans « Bars & salles » (vide = tous)
   pFav: false,
   pView: 'list',
@@ -1421,17 +1423,24 @@ function filteredPlaces() {
     list = list.filter((p) => [...ps.get(p.id).styles].some((s) => state.pStyles.has(s)));
   }
   if (state.pAccess) list = list.filter((p) => p.wheelchair === 'yes' || p.wheelchair === 'limited' || trustOf(p) === 'communaute');
+  const nights = nightsOn(state.pDay);
+  if (state.pNight) list = list.filter((p) => nights.has(p.id));
   return [...list].sort((a, b) =>
-    (trustOf(b) === 'communaute') - (trustOf(a) === 'communaute')
+    nights.has(b.id) - nights.has(a.id) // les lieux qui ont une soirée ce jour-là d'abord
+    || (trustOf(b) === 'communaute') - (trustOf(a) === 'communaute')
     || wheelOf(a).rank - wheelOf(b).rank
     || a.title.localeCompare(b.title, 'fr'));
 }
 
-function placeCard(p, st) {
+function placeCard(p, st, nights = nightsOn(state.pDay)) {
   const c = PCATS[p.pcat] || PCATS.salle;
   const w = wheelOf(p);
   const styles = [...(st?.styles || [])];
+  const evs = nights.get(p.id) || [];
+  const night = evs[0];
+  const link = nightLink(night, p);
   return `
+  <div class="place-wrap${link ? ' has-actions' : ''}">
   <a class="card card-place" href="#place/${encodeURIComponent(p.id)}">
     <div class="place-ico" style="--g1:${c.g[0]};--g2:${c.g[1]}" aria-hidden="true">${c.emoji}</div>
     <div class="card-body">
@@ -1439,13 +1448,81 @@ function placeCard(p, st) {
       <h2 class="card-title">${esc(p.title)}</h2>
       ${p.address ? `<p class="card-meta">📍 ${esc(p.address)}</p>` : ''}
       ${styles.length ? `<p class="card-meta">🎵 ${esc(styles.map(styleLabel).join(' · '))}</p>` : ''}
+      ${night ? `<div class="night">
+        <p class="night-title"><span aria-hidden="true">🎶</span> ${esc(capitalize(dayLabel(state.pDay)))} · ${esc(fmtTime.format(night.start))}${night.style ? ` · ${esc(styleLabel(night.style))}` : ''}</p>
+        <p class="night-name">${esc(night.title)}${evs.length > 1 ? ` <span class="help">(+${evs.length - 1} autre${evs.length > 2 ? 's' : ''})</span>` : ''}</p>
+        <ul class="badges">${li(priceBadge(night, { inSheet: true }))}${night.pmr?.companionFree === true ? li(companionBadge(true)) : ''}</ul>
+      </div>` : `<p class="card-meta no-night">Pas de soirée annoncée ${esc(dayLabel(state.pDay))}</p>`}
       <ul class="badges" aria-label="Accessibilité">
         <li><span class="badge ${w.cls}"><span aria-hidden="true">${w.ico}</span> ${w.txt}</span></li>
         ${p.wc === 'oui' ? '<li><span class="badge ok">🚻 WC PMR</span></li>' : ''}
         ${li(trustBadge(p))}
       </ul>
     </div>
-  </a>`;
+  </a>
+  ${link ? `<div class="place-actions">
+    <a class="btn ${link.primary ? 'btn-ticket' : 'btn-ghost'} btn-block" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${link.label}<span class="sr-only"> — ${esc(p.title)} (nouvel onglet)</span></a>
+  </div>` : ''}
+  </div>`;
+}
+
+/* ---------------------------------------------------------------------
+   SOIRÉES DU JOUR DANS LES LIEUX
+   Les événements musicaux de l'agenda (OpenAgenda + fiches de la communauté) sont rattachés
+   à leur lieu (placeForEvent) : chaque bar / salle / théâtre affiche la soirée du jour choisi,
+   son prix et le lien officiel pour réserver.
+   --------------------------------------------------------------------- */
+const capitalize = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+function dayLabel(d) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const diff = Math.round((d - t) / 864e5);
+  if (diff === 0) return 'ce soir';
+  if (diff === 1) return 'demain soir';
+  return `le ${fmtDay.format(d)}`;
+}
+const isMusicEvent = (e) => Boolean(e.style) || ['concert', 'festival', 'soiree'].includes(e.category);
+
+let nightsMemo = { key: '', map: new Map() };
+function nightsOn(day) {
+  const key = `${day.getTime()}|${state.events.length}|${state.places.length}`;
+  if (nightsMemo.key === key) return nightsMemo.map;
+  const start = day.getTime(), end = start + 864e5;
+  const map = new Map();
+  for (const e of state.events) {
+    if (!isMusicEvent(e) || e.cancelled) continue;
+    const s = +e.start, f = +(e.end || e.start);
+    if (!(s < end && f >= start)) continue;
+    if (f - s > 3 * 864e5) continue; // pas les expositions ou festivals de plusieurs semaines
+    const p = placeForEvent(e);
+    if (!p) continue;
+    if (!map.has(p.id)) map.set(p.id, []);
+    map.get(p.id).push(e);
+  }
+  map.forEach((list) => list.sort((a, b) => a.start - b.start));
+  nightsMemo = { key, map };
+  return map;
+}
+
+// Lien « officiel » : billetterie de l'événement > page officielle de l'événement > site du lieu
+function nightLink(e, p) {
+  const t = e && ticketUrl(e.ticketUrl);
+  if (t) return { url: t, label: '🎟 Acheter mes billets', primary: true };
+  if (e && priceInfo(e.price).kind === 'free' && e.url) return { url: safeUrl(e.url), label: '🎉 Gratuit — voir l\'événement', primary: false };
+  if (e && e.url && safeUrl(e.url)) return { url: safeUrl(e.url), label: '🎟 Infos &amp; billets (page officielle)', primary: true };
+  if (p.website) return { url: p.website, label: e ? '🎟 Réserver sur le site du lieu' : '🌐 Site officiel · programmation', primary: Boolean(e) };
+  return null;
+}
+
+function nightSectionHtml(p) {
+  const evs = nightsOn(state.pDay).get(p.id) || [];
+  if (!evs.length) return `<section class="sheet-section"><h3>🎶 ${esc(capitalize(dayLabel(state.pDay)))}</h3><p class="help">Aucune soirée annoncée dans l'agenda ${esc(dayLabel(state.pDay))}.${p.website ? ' Consultez la programmation sur le site du lieu.' : ''}</p></section>`;
+  return `<section class="sheet-section" aria-labelledby="night-h"><h3 id="night-h">🎶 ${esc(capitalize(dayLabel(state.pDay)))}</h3>
+    ${evs.map((e) => { const l = nightLink(e, p); return `<div class="night night-sheet">
+      <p class="night-title">${esc(fmtTime.format(e.start))}${e.style ? ` · ${esc(styleLabel(e.style))}` : ''}</p>
+      <p class="night-name"><a href="#event/${encodeURIComponent(e.id)}">${esc(e.title)}</a></p>
+      <ul class="badges">${li(priceBadge(e, { inSheet: true }))}${e.pmr?.companionFree === true ? li(companionBadge(true)) : ''}</ul>
+      ${l ? `<a class="btn ${l.primary ? 'btn-ticket' : 'btn-ghost'} btn-block" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${l.label}<span class="sr-only"> (nouvel onglet)</span></a>` : ''}
+    </div>`; }).join('')}</section>`;
 }
 
 function renderPlaces() {
@@ -1465,11 +1542,13 @@ function renderPlaces() {
   const list = filteredPlaces();
   const shown = list.slice(0, 150);
   const ps = placeStyles(shown);
+  const nights = nightsOn(state.pDay);
   box.innerHTML = list.length
-    ? shown.map((p) => placeCard(p, ps.get(p.id))).join('')
-    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.${state.pStyles.size ? '<br>Le style n\'est connu que pour une partie des lieux : essayez un autre style ou « Tous styles ».' : ''}</div>`;
+    ? shown.map((p) => placeCard(p, ps.get(p.id), nights)).join('')
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.${state.pNight ? `<br>Aucune soirée annoncée dans l'agenda ${dayLabel(state.pDay)} : essayez un autre jour.` : ''}${state.pStyles.size ? '<br>Le style n\'est connu que pour une partie des lieux : essayez un autre style ou « Tous styles ».' : ''}</div>`;
   const acc = list.filter((p) => p.wheelchair === 'yes').length;
-  $('#places-count').textContent = `${list.length} lieu${list.length > 1 ? 'x' : ''} · ${acc} déclaré${acc > 1 ? 's' : ''} accessible${acc > 1 ? 's' : ''} en fauteuil${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
+  const nightCount = list.filter((p) => nights.has(p.id)).length;
+  $('#places-count').textContent = `${list.length} lieu${list.length > 1 ? 'x' : ''} · 🎶 ${nightCount} avec une soirée ${dayLabel(state.pDay)} · ${acc} déclaré${acc > 1 ? 's' : ''} accessible${acc > 1 ? 's' : ''} en fauteuil${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
   if (state.pView === 'map') renderPlacesMap(list);
 }
 
@@ -1539,6 +1618,7 @@ function placeSheet(p) {
       </dl>
       ${p.wheelNote ? `<p class="help">📝 ${esc(p.wheelNote)}</p>` : ''}
       ${confirmHtml(p)}
+      ${nightSectionHtml(p)}
       ${eventsAtPlaceHtml(p)}
       <p class="help">Source : OpenStreetMap (${esc(w.txt.toLowerCase())}). Une info fausse ?
         ${osmEdit ? `<a href="${esc(osmEdit)}" target="_blank" rel="noopener">Corrigez-la sur OpenStreetMap<span class="sr-only"> (nouvel onglet)</span></a> : elle profitera aussi à GPS PMR.` : ''}</p>
@@ -2367,7 +2447,7 @@ function activeFilterBox() {
 
 function activeFilterCount() {
   if (!$('#panel-balades').hidden) return (state.equip !== 'all') + state.walkFavOnly;
-  if (!$('#panel-sorties').hidden && !$('#places-view').hidden) return (state.pcat !== 'all') + state.pStyles.size + state.pAccess + state.pFav;
+  if (!$('#panel-sorties').hidden && !$('#places-view').hidden) return (state.pcat !== 'all') + state.pStyles.size + state.pAccess + state.pFav + state.pNight;
   return state.filters.size + state.styles.size;
 }
 
@@ -2744,6 +2824,29 @@ function bind() {
     $$('.chip[data-pstyle]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.pstyle === 'all' ? !state.pStyles.size : state.pStyles.has(c.dataset.pstyle))));
     renderPlaces();
   }));
+  // Jour choisi : ce soir / demain / samedi / autre date
+  const syncDay = () => {
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    const diff = Math.round((state.pDay - t) / 864e5);
+    const sat = (6 - t.getDay() + 7) % 7;
+    $$('[data-pday]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.pday === diff || (b.dataset.pday === 'sat' && diff === sat))));
+    const iso = `${state.pDay.getFullYear()}-${String(state.pDay.getMonth() + 1).padStart(2, '0')}-${String(state.pDay.getDate()).padStart(2, '0')}`;
+    $('#p-date').value = iso;
+    $('#p-night').textContent = `🎶 Seulement les lieux avec une soirée ${dayLabel(state.pDay)}`;
+    renderPlaces();
+  };
+  $$('[data-pday]').forEach((b) => b.addEventListener('click', () => {
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + (b.dataset.pday === 'sat' ? (6 - d.getDay() + 7) % 7 : +b.dataset.pday));
+    state.pDay = d; syncDay();
+  }));
+  $('#p-date').min = new Date().toISOString().slice(0, 10);
+  $('#p-date').addEventListener('change', (e) => {
+    const [y, m, d] = e.target.value.split('-').map(Number);
+    if (y) { state.pDay = new Date(y, m - 1, d); syncDay(); }
+  });
+  $('#p-night').addEventListener('click', (e) => { state.pNight = !state.pNight; e.currentTarget.setAttribute('aria-pressed', String(state.pNight)); renderPlaces(); });
+  syncDay();
   $('#p-access').addEventListener('click', (e) => { state.pAccess = !state.pAccess; e.currentTarget.setAttribute('aria-pressed', String(state.pAccess)); renderPlaces(); });
   $('#p-fav').addEventListener('click', (e) => { state.pFav = !state.pFav; e.currentTarget.setAttribute('aria-pressed', String(state.pFav)); renderPlaces(); });
   $('#pview-list').addEventListener('click', () => setPlacesView('list'));
