@@ -3,7 +3,7 @@
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
    - APIs (OpenAgenda, Nominatim, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v18';
+const VERSION = 'rs-v19'; // [Maintenance 06/12/2026]
 const SHELL = [
   './',
   './index.html',
@@ -14,6 +14,7 @@ const SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './data/lieux-angers.json',
+  './data/oa-index.json', // [Maintenance] index villes → agendas : disponible hors ligne aussi
   './vendor/leaflet/leaflet.css',
   './vendor/leaflet/leaflet.js',
   './vendor/leaflet/images/marker-icon.png',
@@ -22,9 +23,15 @@ const SHELL = [
 ];
 const TILE_CACHE = 'rs-tiles';
 const MAX_TILES = 300;
+// [Maintenance] réseau lent (« lie-fi » en 4G faible, métro) : au-delà de ce délai on sert la copie locale
+// tout de suite, puis la réponse réseau met quand même le cache à jour pour la prochaine ouverture.
+const NET_TIMEOUT_MS = 4000;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // [Maintenance] un fichier manquant ne bloque plus toute l'installation (addAll échouait en bloc)
+  e.waitUntil(caches.open(VERSION)
+    .then((c) => Promise.all(SHELL.map((u) => c.add(new Request(u, { cache: 'reload' })).catch(() => {}))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -41,6 +48,9 @@ async function trimTiles() {
   for (let i = 0; i < keys.length - MAX_TILES; i++) await c.delete(keys[i]);
 }
 
+// Tuile vide transparente (1×1 PNG) renvoyée hors ligne : Leaflet affiche un fond neutre au lieu d'erreurs en console
+const EMPTY_TILE = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -52,9 +62,16 @@ self.addEventListener('fetch', (e) => {
       caches.open(TILE_CACHE).then(async (c) => {
         const hit = await c.match(req);
         if (hit) return hit;
-        const res = await fetch(req);
-        if (res.ok || res.type === 'opaque') { c.put(req, res.clone()); trimTiles(); }
-        return res;
+        try {
+          const res = await fetch(req);
+          if (res.ok || res.type === 'opaque') {
+            // [Maintenance] écriture du cache protégée (quota iOS) et gardée en vie jusqu'à la fin
+            e.waitUntil(c.put(req, res.clone()).then(trimTiles).catch(() => {}));
+          }
+          return res;
+        } catch {
+          return new Response(EMPTY_TILE, { status: 200, headers: { 'Content-Type': 'image/png' } });
+        }
       })
     );
     return;
@@ -63,12 +80,27 @@ self.addEventListener('fetch', (e) => {
   // Fichiers de l'app (même origine) : réseau d'abord, cache en secours
   // (le dossier /sono/ est une autre application : on ne s'en mêle pas)
   if (url.origin === self.location.origin && !url.pathname.includes('/sono/')) {
-    e.respondWith(
-      // cache: 'no-cache' = toujours revalider auprès de GitHub Pages (sinon le cache HTTP de 10 min sert l'ancienne version)
-      fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))
-        .then((res) => { if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); } return res; })
-        .catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('./index.html')))
-    );
+    // cache: 'no-cache' = toujours revalider auprès de GitHub Pages (sinon le cache HTTP de 10 min sert l'ancienne version)
+    const network = fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))
+      .then((res) => {
+        if (res.ok) { const copy = res.clone(); e.waitUntil(caches.open(VERSION).then((c) => c.put(req, copy)).catch(() => {})); }
+        return res;
+      });
+    const fromCache = () => caches.match(req, { ignoreSearch: true })
+      .then((r) => r || (req.mode === 'navigate' ? caches.match('./index.html') : undefined));
+    e.respondWith((async () => {
+      // [Maintenance] course réseau / délai : réseau d'abord, mais copie locale au bout de NET_TIMEOUT_MS
+      let timer;
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve(fromCache()), NET_TIMEOUT_MS); });
+      try {
+        const res = await Promise.race([network, late]);
+        if (res) return res;            // réseau à l'heure, ou copie locale trouvée après le délai
+        return await network;           // pas de copie locale : on attend le réseau
+      } catch {
+        return (await fromCache()) || Response.error();
+      } finally { clearTimeout(timer); }
+    })());
+    network.catch(() => {}); // évite un rejet non géré quand la copie locale a déjà été servie
   }
   // Autres domaines (APIs) : comportement réseau normal
 });
