@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=33">
+  <link rel="stylesheet" href="style.css?v=34">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -224,6 +224,7 @@
           <option value="1">1 km</option><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option>
         </select>
         <button type="button" class="btn btn-ghost" id="r-near" aria-pressed="false">🎯 Centrer sur ma position</button>
+        <button type="button" class="btn btn-ghost" id="r-lists" aria-haspopup="dialog">📋 Mes listes</button>
       </div>
       <div class="banner" role="note">
         <span aria-hidden="true">🏛</span>
@@ -491,6 +492,35 @@
   </dialog>
 
   <!-- ============ PASSERELLE GPS PMR (dialog modale accessible) ============ -->
+  <!-- Listes thématiques : ajout d'une fiche -->
+  <dialog id="lists-dlg" class="ask lists-dlg" aria-labelledby="lp-h">
+    <div class="ask-inner">
+      <h2 id="lp-h" class="ask-title">📋 Ajouter à une liste</h2>
+      <p id="lp-title" class="help lp-title"></p>
+      <ul id="lp-lists" class="lp-lists"></ul>
+      <p class="fgroup">Idées de listes</p>
+      <div id="lp-sugg" class="chips"></div>
+      <form id="lp-new" class="ml-new">
+        <label for="lp-name" class="label">Nouvelle liste</label>
+        <div class="ml-new-row"><input id="lp-name" class="input" maxlength="40" placeholder="Ex : Resto du dimanche" autocomplete="off">
+        <button type="submit" class="btn btn-primary">Créer et ajouter</button></div>
+      </form>
+      <div class="ask-actions">
+        <button type="button" class="btn btn-primary" id="lp-done">Terminé</button>
+        <button type="button" class="btn btn-ghost" id="lp-open-all">Voir toutes mes listes</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Mes listes / liste partagée reçue -->
+  <dialog id="mylists-dlg" class="ask lists-dlg" aria-labelledby="ml-title">
+    <div class="ask-inner">
+      <h2 id="ml-title" class="ask-title" tabindex="-1">📋 Mes listes</h2>
+      <div id="ml-body"></div>
+      <div class="ask-actions"><button type="button" class="btn btn-ghost" id="ml-close">Fermer</button></div>
+    </div>
+  </dialog>
+
   <!-- Avis terrain « J'ai testé sur place » -->
   <dialog id="avis" class="ask avis-dlg" aria-labelledby="avis-title" aria-describedby="avis-place">
     <form id="avis-form" class="ask-inner" novalidate>
@@ -578,6 +608,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=33" type="module"></script>
+  <script src="app.js?v=34" type="module"></script>
 </body>
 </html>

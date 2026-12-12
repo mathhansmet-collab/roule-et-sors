@@ -466,6 +466,46 @@ const Favs = {
   },
 };
 
+/* Listes thématiques (« Spots sympas entre amis », « Déjeuner rapide »…) : localStorage « rs:lists ».
+   Chaque lieu est gardé en instantané (comme les favoris) pour rester consultable hors de la ville courante.
+   ⭐ Favoris reste la liste par défaut (rs:favs), inchangée. */
+const LIST_SUGGESTIONS = [
+  { name: 'Spots sympas entre amis', emoji: '🎉' },
+  { name: 'Déjeuner rapide', emoji: '⚡' },
+  { name: 'À tester', emoji: '🧪' },
+];
+const snapshotOf = (item) => ({ ...item, kind: kindOf(item), start: item.start?.toISOString?.() ?? item.start, end: item.end?.toISOString?.() ?? item.end });
+const Lists = {
+  data() { const d = ls.get('rs:lists', null); return d?.v === 1 && Array.isArray(d.lists) ? d : { v: 1, lists: [] }; },
+  save(d) { ls.set('rs:lists', d); },
+  all() { return this.data().lists; },
+  get(id) { return this.all().find((l) => l.id === id); },
+  create(name, emoji = '📋') {
+    const d = this.data();
+    const clean = String(name).replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!clean) return null;
+    const dup = d.lists.find((l) => norm(l.name) === norm(clean));
+    if (dup) return dup;
+    const l = { id: `l-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, name: clean, emoji, items: [] };
+    d.lists.push(l); this.save(d);
+    return l;
+  },
+  rename(id, name) { const d = this.data(), l = d.lists.find((x) => x.id === id); const n = String(name || '').trim().slice(0, 40); if (l && n) { l.name = n; this.save(d); } },
+  remove(id) { const d = this.data(); d.lists = d.lists.filter((l) => l.id !== id); this.save(d); },
+  has(listId, itemId) { return Boolean(this.get(listId)?.items.some((i) => i.id === itemId)); },
+  toggle(listId, item) {
+    const d = this.data(), l = d.lists.find((x) => x.id === listId);
+    if (!l) return false;
+    const i = l.items.findIndex((x) => x.id === item.id);
+    if (i >= 0) l.items.splice(i, 1); else l.items.push(snapshotOf(item));
+    this.save(d);
+    return i < 0;
+  },
+  removeItem(listId, itemId) { const d = this.data(), l = d.lists.find((x) => x.id === listId); if (l) { l.items = l.items.filter((x) => x.id !== itemId); this.save(d); } },
+  find(itemId) { for (const l of this.all()) { const it = l.items.find((x) => x.id === itemId); if (it) return it; } return undefined; },
+  listsOf(itemId) { return this.all().filter((l) => l.items.some((x) => x.id === itemId)); },
+};
+
 /* ---------------------------------------------------------------------
    6. OPENAGENDA
    Doc : https://developers.openagenda.com/en/evenements/lecture
@@ -706,7 +746,9 @@ function findItem(id) {
     || state.restos.find((r) => r.id === id)
     || allWalks().find((w) => w.id === id)
     || state.userItems.find((i) => i.id === id)
-    || reviveFav(Favs.all()[id]);
+    || reviveFav(Favs.all()[id])
+    || reviveFav(Lists.find(id))
+    || sharedItems.get(id); // lieu reçu dans une liste partagée (fiche allégée)
 }
 function reviveFav(f) { return f ? { ...f, start: f.start ? new Date(f.start) : undefined, end: f.end ? new Date(f.end) : undefined } : undefined; }
 
@@ -2507,6 +2549,182 @@ async function onAvisSubmit(ev) {
   } finally { btn.disabled = false; }
 }
 
+/* ---------------------------------------------------------------------
+   LISTES THÉMATIQUES : ajout, gestion, partage par lien
+   --------------------------------------------------------------------- */
+const KIND_ICO = { resto: '🍽️', place: '🎸', event: '🎉', walk: '🌲' };
+const KIND_TXT = { resto: 'Restaurant', place: 'Lieu', event: 'Sortie', walk: 'Balade' };
+let pickerItem = null;
+
+function openListPicker(item) {
+  pickerItem = item;
+  renderListPicker();
+  $('#lists-dlg').showModal();
+  $('#lists-dlg input[type="checkbox"], #lp-name')?.focus();
+}
+function renderListPicker() {
+  const item = pickerItem, lists = Lists.all();
+  $('#lp-title').textContent = item.title;
+  $('#lp-lists').innerHTML = lists.length
+    ? lists.map((l) => `<li><label class="lp-row"><input type="checkbox" data-list="${l.id}" ${Lists.has(l.id, item.id) ? 'checked' : ''}>
+        <span>${esc(l.emoji)} ${esc(l.name)} <small>(${l.items.length})</small></span></label></li>`).join('')
+    : '<li class="help">Aucune liste pour l\'instant : créez-en une ci-dessous.</li>';
+  const sugg = LIST_SUGGESTIONS.filter((x) => !lists.some((l) => norm(l.name) === norm(x.name)));
+  $('#lp-sugg').innerHTML = sugg.map((x) => `<button type="button" class="chip" data-sugg="${esc(x.name)}" data-emoji="${x.emoji}">${x.emoji} ${esc(x.name)}</button>`).join('');
+  $('#lp-sugg').hidden = !sugg.length;
+}
+function refreshListsButton() {
+  const b = $('#sheet [data-act="lists"]');
+  if (b && currentItem) { const n = Lists.listsOf(currentItem.id).length; b.textContent = `📋 Listes${n ? ` (${n})` : ''}`; }
+}
+
+// Lien de partage : #liste/<base64url({ n: nom, e: emoji, i: [[id, type, titre, lat, lon, niveau]] })>, 30 lieux max
+const b64url = (str) => btoa(String.fromCharCode(...new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
+function shareUrlFor(name, emoji, items) {
+  const pos = (it) => { const d = destFor(it); return d.ok ? [+(+d.lat).toFixed(5), +(+d.lon).toFixed(5)] : [null, null]; };
+  const payload = { n: name, e: emoji, i: items.slice(0, 30).map((it) => [it.id, kindOf(it), String(it.title || '').slice(0, 80), ...pos(it), it.level || it.wheelchair || ''].map((v) => v ?? '')) };
+  return `${location.origin}${location.pathname}#liste/${b64url(JSON.stringify(payload))}`;
+}
+async function shareList(name, emoji, items) {
+  if (!items.length) return toast('Cette liste est vide');
+  const url = shareUrlFor(name, emoji, items);
+  const text = `${emoji} ${name} — ${items.length} lieu${items.length > 1 ? 'x' : ''} accessible${items.length > 1 ? 's' : ''} sur Roule & Sors`;
+  try {
+    if (navigator.share) await navigator.share({ title: name, text, url });
+    else { await navigator.clipboard.writeText(url); toast('🔗 Lien de la liste copié'); }
+  } catch (err) {
+    if (err?.name !== 'AbortError') { try { await navigator.clipboard.writeText(url); toast('🔗 Lien de la liste copié'); } catch { prompt('Copiez ce lien :', url); } }
+  }
+  if (items.length > 30) toast('Seuls les 30 premiers lieux sont dans le lien');
+}
+
+// Lieux reçus par lien : fiches allégées (titre, position, GPS PMR) tant que la vraie fiche n'est pas chargée
+const sharedItems = new Map();
+let sharedList = null;
+function parseSharedList(code) {
+  try {
+    const p = JSON.parse(unb64url(code));
+    if (!p || !Array.isArray(p.i)) return null;
+    const items = p.i.slice(0, 30).map(([id, kind, title, lat, lon, level]) => ({
+      id: String(id).slice(0, 160), kind: ['resto', 'place', 'event', 'walk'].includes(kind) ? kind : 'event',
+      title: String(title || 'Lieu').slice(0, 80), lat: Number.isFinite(+lat) && lat !== '' ? +lat : null, lon: Number.isFinite(+lon) && lon !== '' ? +lon : null,
+      level: String(level || '').slice(0, 20), lite: true, rtype: 'restaurant',
+    })).filter((x) => x.id);
+    return { name: String(p.n || 'Liste partagée').slice(0, 40), emoji: String(p.e || '📋').slice(0, 4), items };
+  } catch { return null; }
+}
+function liteSheet(item) {
+  const d = destFor(item);
+  return `
+  <div class="sheet-body">
+    <p class="kicker">${KIND_ICO[item.kind] || '📍'} ${KIND_TXT[item.kind] || 'Lieu'} · reçu dans une liste partagée</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(item.title)}</h2>
+    <p class="help">La fiche complète n'est pas chargée pour la ville affichée.</p>
+    ${actionsHtml(item)}
+    ${item.kind === 'resto' && d.ok ? '<button type="button" class="btn btn-primary btn-block" data-act="load-around">🍽️ Afficher la fiche complète (charge les restaurants autour)</button>' : ''}
+  </div>`;
+}
+
+// Fenêtre « Mes listes » (mode perso) ou « Liste partagée » (mode reçu)
+function openMyLists(shared = null) {
+  sharedList = shared;
+  renderMyLists();
+  const dlg = $('#mylists-dlg');
+  if (!dlg.open) dlg.showModal();
+  $('#ml-title').focus();
+}
+function itemRow(it, listId) {
+  const k = kindOf(it), d = state.rOrigin && it.lat != null ? metres(state.rOrigin, it) : null;
+  return `<li class="ml-item">
+    <a href="#${k}/${encodeURIComponent(it.id)}" data-close-lists>${KIND_ICO[k] || '📍'} <span>${esc(it.title)}</span>${d ? ` <small>${fmtDist(d)}</small>` : ''}</a>
+    ${listId ? `<button type="button" class="btn btn-ghost btn-icon" data-ml-remove="${esc(it.id)}" data-ml-list="${listId}" aria-label="Retirer ${esc(it.title)} de la liste">✕</button>` : ''}
+  </li>`;
+}
+function renderMyLists() {
+  const box = $('#ml-body');
+  if (sharedList) {
+    $('#ml-title').textContent = `${sharedList.emoji} ${sharedList.name}`;
+    box.innerHTML = `<p class="help">Liste partagée avec vous · ${sharedList.items.length} lieu${sharedList.items.length > 1 ? 'x' : ''}</p>
+      <ul class="ml-items">${sharedList.items.map((it) => itemRow(it, null)).join('')}</ul>
+      <button type="button" class="btn btn-primary btn-block" id="ml-save-shared">💾 Enregistrer dans mes listes</button>`;
+    return;
+  }
+  $('#ml-title').textContent = '📋 Mes listes';
+  const favs = Object.values(Favs.all());
+  const block = (id, emoji, name, items, custom) => `
+    <section class="ml-list" aria-labelledby="mlh-${id}">
+      <h3 id="mlh-${id}">${esc(emoji)} ${esc(name)} <small>(${items.length})</small></h3>
+      ${items.length ? `<ul class="ml-items">${items.map((it) => itemRow(it, custom ? id : null)).join('')}</ul>` : `<p class="help">Liste vide : ajoutez des lieux avec le bouton « ${custom ? '📋 Listes' : '⭐ Favoris'} » d'une fiche.</p>`}
+      <div class="actions-row">
+        <button type="button" class="btn btn-ghost" data-ml-share="${id}" ${items.length ? '' : 'disabled'}>📤 Partager la sélection</button>
+        ${custom ? `<button type="button" class="btn btn-ghost" data-ml-rename="${id}">✏️ Renommer</button>
+          <button type="button" class="btn btn-ghost" data-ml-delete="${id}">🗑 Supprimer</button>` : ''}
+      </div>
+    </section>`;
+  box.innerHTML = block('favs', '⭐', 'Favoris', favs, false)
+    + Lists.all().map((l) => block(l.id, l.emoji, l.name, l.items, true)).join('')
+    + `<form class="ml-new" id="ml-new"><label for="ml-new-name" class="label">Nouvelle liste</label>
+        <div class="ml-new-row"><input id="ml-new-name" class="input" maxlength="40" placeholder="Ex : Anniversaire de Léa" autocomplete="off">
+        <button type="submit" class="btn btn-primary">Créer</button></div></form>`;
+}
+function setupLists() {
+  // Sélecteur « Ajouter à une liste »
+  $('#lists-dlg').addEventListener('change', (e) => {
+    const id = e.target.dataset?.list;
+    if (!id || !pickerItem) return;
+    const on = Lists.toggle(id, pickerItem);
+    toast(on ? `📋 Ajouté à « ${Lists.get(id).name} »` : `Retiré de « ${Lists.get(id).name} »`);
+    renderListPicker(); refreshListsButton();
+    $(`#lists-dlg input[data-list="${id}"]`)?.focus();
+  });
+  $('#lists-dlg').addEventListener('click', (e) => {
+    const s = e.target.closest('[data-sugg]');
+    if (s) { const l = Lists.create(s.dataset.sugg, s.dataset.emoji); if (l && !Lists.has(l.id, pickerItem.id)) Lists.toggle(l.id, pickerItem); toast(`📋 Ajouté à « ${l.name} »`); renderListPicker(); refreshListsButton(); $(`#lists-dlg input[data-list="${l.id}"]`)?.focus(); }
+  });
+  $('#lp-new').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const l = Lists.create($('#lp-name').value);
+    if (!l) return $('#lp-name').focus();
+    if (!Lists.has(l.id, pickerItem.id)) Lists.toggle(l.id, pickerItem);
+    $('#lp-name').value = '';
+    toast(`📋 Ajouté à « ${l.name} »`); renderListPicker(); refreshListsButton();
+  });
+  $('#lp-done').addEventListener('click', () => $('#lists-dlg').close());
+  $('#lp-open-all').addEventListener('click', () => { $('#lists-dlg').close(); openMyLists(); });
+  $('#lists-dlg').addEventListener('close', () => $('#sheet [data-act="lists"]')?.focus());
+
+  // Fenêtre « Mes listes »
+  $('#mylists-dlg').addEventListener('click', async (e) => {
+    const t = e.target.closest('button, a');
+    if (!t) return;
+    if (t.matches('[data-close-lists]')) { $('#mylists-dlg').close(); return; } // le lien ouvre la fiche
+    if (t.dataset.mlShare) {
+      const id = t.dataset.mlShare;
+      if (id === 'favs') return shareList('Mes favoris', '⭐', Object.values(Favs.all()));
+      const l = Lists.get(id); return l && shareList(l.name, l.emoji, l.items);
+    }
+    if (t.dataset.mlRename) { const l = Lists.get(t.dataset.mlRename); const n = prompt('Nouveau nom de la liste :', l?.name || ''); if (n) { Lists.rename(l.id, n); renderMyLists(); } return; }
+    if (t.dataset.mlDelete) { const l = Lists.get(t.dataset.mlDelete); if (l && confirm(`Supprimer la liste « ${l.name} » (${l.items.length} lieu${l.items.length > 1 ? 'x' : ''}) ?`)) { Lists.remove(l.id); renderMyLists(); toast('Liste supprimée'); } return; }
+    if (t.dataset.mlRemove) { Lists.removeItem(t.dataset.mlList, t.dataset.mlRemove); renderMyLists(); toast('Retiré de la liste'); return; }
+    if (t.id === 'ml-save-shared' && sharedList) {
+      const l = Lists.create(sharedList.name, sharedList.emoji);
+      sharedList.items.forEach((it) => { if (!Lists.has(l.id, it.id)) Lists.toggle(l.id, it); });
+      toast(`💾 Liste « ${l.name} » enregistrée`);
+      sharedList = null; renderMyLists();
+    }
+    if (t.id === 'ml-close') $('#mylists-dlg').close();
+  });
+  $('#mylists-dlg').addEventListener('submit', (e) => {
+    if (e.target.id !== 'ml-new') return;
+    e.preventDefault();
+    const l = Lists.create($('#ml-new-name').value);
+    if (l) { renderMyLists(); toast(`📋 Liste « ${l.name} » créée`); $('#ml-new-name').focus(); }
+  });
+  $('#mylists-dlg').addEventListener('close', () => { if (location.hash.startsWith('#liste')) history.replaceState(null, '', '#restos'); });
+  $('#r-lists').addEventListener('click', () => openMyLists());
+}
+
 // Bloc « Sources & fraîcheur » : chaque source, son statut et sa date
 function sourcesHtml(r) {
   const list = restoSources(r);
@@ -2595,6 +2813,7 @@ function actionsHtml(item) {
     <div class="actions-row">
       <button type="button" class="btn btn-ghost" data-act="share">📤 Partager</button>
       <button type="button" class="btn btn-ghost" data-act="fav" aria-pressed="${fav}">⭐ ${fav ? 'Favori' : 'Favoris'}</button>
+      <button type="button" class="btn btn-ghost" data-act="lists" aria-haspopup="dialog">📋 Listes${(() => { const n = Lists.listsOf(item.id).length; return n ? ` (${n})` : ''; })()}</button>
       <button type="button" class="btn btn-ghost" data-act="close">Fermer</button>
     </div>
   </div>`;
@@ -3661,13 +3880,14 @@ function openSheet(item) {
   currentItem = item;
   const k = kindOf(item);
   const isWalk = k === 'walk';
-  $('#sheet-content').innerHTML = k === 'walk' ? walkSheet(item) : k === 'place' ? placeSheet(item) : k === 'resto' ? restoSheet(item) : eventSheet(item);
+  $('#sheet-content').innerHTML = item.lite ? liteSheet(item)
+    : k === 'walk' ? walkSheet(item) : k === 'place' ? placeSheet(item) : k === 'resto' ? restoSheet(item) : eventSheet(item);
   const dlg = $('#sheet');
   if (!dlg.open) { lastFocus = document.activeElement; dlg.showModal(); }
   $('#sheet-title').focus();
   maybeAskGps(item);
 
-  if (isWalk) setupWalkSheet(item);
+  if (isWalk && !item.lite) setupWalkSheet(item);
 }
 
 let sheetFromLink = false; // true = fiche ouverte depuis un onglet par un lien #event/… (voir bind → hashchange)
@@ -3716,6 +3936,15 @@ async function onSheetAction(act) {
   }
 
   if (act === 'avis') return openAvis(item);
+  if (act === 'lists') return openListPicker(item);
+  if (act === 'load-around') { // fiche allégée d'une liste partagée : on charge les restaurants autour du lieu
+    state.rCenter = { lat: item.lat, lon: item.lon };
+    $('#r-near').setAttribute('aria-pressed', 'true');
+    showTab('restos');
+    await loadRestos();
+    const full = state.restos.find((r) => r.id === item.id);
+    return full ? openSheet(full) : toast('Fiche introuvable autour de ce lieu');
+  }
   if (act === 'confirm') {
     if (Store.hasVoted(item.id)) return toast('Vous avez déjà confirmé cette fiche');
     try {
@@ -3913,6 +4142,13 @@ function route() {
   if (kind === 'walk' && id) { if (currentTab !== 'proposer') showTab('balades'); openWhenReady(id, 'trailsStatus', () => loadTrails()); return; }
   if (kind === 'place' && id) { if (currentTab !== 'proposer') { showTab('sorties'); setSub('places'); } openWhenReady(id, 'placesStatus', () => loadPlaces()); return; }
   if (kind === 'resto' && id) { if (currentTab !== 'proposer') showTab('restos'); openWhenReady(id, 'restosStatus', () => loadRestos()); return; }
+  if (kind === 'listes') { showTab('restos'); openMyLists(); return; }
+  if (kind === 'liste' && id) {
+    const shared = parseSharedList(id);
+    if (!shared) { toast('Lien de liste invalide'); return; }
+    shared.items.forEach((it) => { if (!findItem(it.id)) sharedItems.set(it.id, it); });
+    showTab('restos'); openMyLists(shared); return;
+  }
   closeSheet();
   if (TABS.includes(kind)) showTab(kind);
 }
@@ -4006,6 +4242,7 @@ function bind() {
   $('#r-search').addEventListener('input', (e) => { clearTimeout(rTimer); rTimer = setTimeout(() => { state.rQuery = e.target.value; renderRestos(); }, 250); });
   $('#r-near').addEventListener('click', restoNear);
   $('#r-urgent').addEventListener('click', restoUrgent);
+  setupLists();
   $('#r-profile').value = state.equip;
   $('#r-profile').addEventListener('change', (e) => { setEquip(e.target.value); renderWalks(); renderRestos(); if (state.rUrgent) urgentReport(false); });
   $('#rview-list').addEventListener('click', () => setRestosView('list'));
