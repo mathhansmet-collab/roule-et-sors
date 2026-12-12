@@ -540,6 +540,10 @@ const state = {
   pFav: false,
   pView: 'list',
   placesMap: null,
+  // Restaurants
+  restos: [], restosStatus: 'idle', restosSrc: {}, restosErr: '',
+  rType: 'all', rLevel: 'all', rFlags: new Set(), rCuisine: 'all', rQuery: '', rSort: 'access',
+  rRadius: ls.get('rs:rRadius', 2), rCenter: null, rOrigin: null, rView: 'list', restosMap: null,
   map: null,
   miniMap: null,
 };
@@ -553,7 +557,7 @@ function allWalks() {
   const user = state.userItems.filter((i) => i.kind === 'walk');
   return [...user, ...state.trails];
 }
-// Type d'une fiche : 'event' | 'walk' | 'place'
+// Type d'une fiche : 'event' | 'walk' | 'place' | 'resto'
 function kindOf(item) {
   if (item.kind) return item.kind;
   if (item.source === 'osm' || String(item.id).startsWith('osm-')) return 'place';
@@ -563,6 +567,7 @@ function kindOf(item) {
 function findItem(id) {
   return state.events.find((e) => e.id === id)
     || state.places.find((p) => p.id === id)
+    || state.restos.find((r) => r.id === id)
     || allWalks().find((w) => w.id === id)
     || state.userItems.find((i) => i.id === id)
     || reviveFav(Favs.all()[id]);
@@ -729,7 +734,9 @@ async function setCity(city) {
   ls.set('rs:city', state.city);
   state.places = []; state.placesStatus = 'idle';
   state.trails = []; state.trailsStatus = 'idle';
+  state.restos = []; state.restosStatus = 'idle'; state.rCenter = null; $('#r-near')?.setAttribute('aria-pressed', 'false');
   if (!$('#panel-balades').hidden) loadTrails();
+  if (!$('#panel-restos').hidden) loadRestos();
   if (state.sub === 'places') loadPlaces();
   await loadEvents();
   if (!$('#panel-sorties').hidden) $('#events-count').focus?.();
@@ -1161,6 +1168,9 @@ async function trailSlope(lines) {
 function tileLayer() {
   return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
+    // Requêtes CORS : le service worker met en cache de vraies réponses. Sans cela, chaque tuile « opaque »
+    // compte pour plusieurs Mo dans le quota de stockage du navigateur (Chrome), qui saturait vite.
+    crossOrigin: true,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
   });
 }
@@ -1284,8 +1294,9 @@ function mapOsm(el) {
     pcat: OSM_CAT[kindTag] || 'salle',
     title: t.name, lat, lon,
     address: street, city: t['addr:city'] || state.city,
-    wheelchair: ['yes', 'limited', 'no'].includes(t.wheelchair) ? t.wheelchair : 'unknown',
-    wc: t['toilets:wheelchair'] === 'yes' ? 'oui' : t['toilets:wheelchair'] === 'no' ? 'non' : 'averifier',
+    // « designated » (aménagé exprès) vaut « yes » : il était auparavant compté comme non renseigné
+    wheelchair: t.wheelchair === 'designated' ? 'yes' : ['yes', 'limited', 'no'].includes(t.wheelchair) ? t.wheelchair : 'unknown',
+    wc: ['yes', 'designated'].includes(t['toilets:wheelchair']) ? 'oui' : t['toilets:wheelchair'] === 'no' ? 'non' : 'averifier',
     wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
     hours: t.opening_hours || '',
     website: safeUrl(t.website || t['contact:website'] || ''),
@@ -1385,6 +1396,7 @@ async function loadPlaces(force = false) {
   }
 
   // 1) Affichage immédiat : instantané fourni avec l'app (+ ancien cache s'il existe)
+  state.placesStatus = 'loading';
   const snapshot = await loadSnapshot(city);
   if (state.city !== city) return;
   state.places = mergePlaces(cached?.items || [], snapshot);
@@ -1482,10 +1494,10 @@ function dayLabel(d) {
 }
 const isMusicEvent = (e) => Boolean(e.style) || ['concert', 'festival', 'soiree'].includes(e.category);
 
-let nightsMemo = { key: '', map: new Map() };
+let nightsMemo = { key: '', ev: null, pl: null, map: new Map() };
 function nightsOn(day) {
-  const key = `${day.getTime()}|${state.events.length}|${state.places.length}`;
-  if (nightsMemo.key === key) return nightsMemo.map;
+  const key = String(day.getTime());
+  if (nightsMemo.key === key && nightsMemo.ev === state.events && nightsMemo.pl === state.places) return nightsMemo.map;
   const start = day.getTime(), end = start + 864e5;
   const map = new Map();
   for (const e of state.events) {
@@ -1499,7 +1511,7 @@ function nightsOn(day) {
     map.get(p.id).push(e);
   }
   map.forEach((list) => list.sort((a, b) => a.start - b.start));
-  nightsMemo = { key, map };
+  nightsMemo = { key, ev: state.events, pl: state.places, map };
   return map;
 }
 
@@ -1623,6 +1635,540 @@ function placeSheet(p) {
       <p class="help">Source : OpenStreetMap (${esc(w.txt.toLowerCase())}). Une info fausse ?
         ${osmEdit ? `<a href="${esc(osmEdit)}" target="_blank" rel="noopener">Corrigez-la sur OpenStreetMap<span class="sr-only"> (nouvel onglet)</span></a> : elle profitera aussi à GPS PMR.` : ''}</p>
       ${p.website ? `<p><a class="btn btn-ghost btn-block" href="${esc(p.website)}" target="_blank" rel="noopener">🌐 Site du lieu<span class="sr-only"> (nouvel onglet)</span></a></p>` : ''}
+    </section>
+  </div>`;
+}
+
+/* =====================================================================
+   10 ter. RESTAURANTS — accessibilité en fauteuil
+   Deux sources ouvertes, fusionnées :
+   1) Acceslibre (base nationale de l'accessibilité des ERP, ministère de la Transition écologique),
+      lue via l'API tabulaire de data.gouv.fr : sans clé, CORS ouvert, toute la France, ~80 000 lieux
+      de restauration. Détail : entrée, marches, rampe, largeur de porte, toilettes adaptées, parking PMR…
+   2) OpenStreetMap (Overpass) : type de cuisine, horaires, téléphone, terrasse, options végé,
+      et tag wheelchair=* pour les restaurants absents d'Acceslibre.
+   ===================================================================== */
+const ACCESLIBRE_DATASET = '60a528e8b656ce01b4c0c0a6';
+const ACCESLIBRE_RID = '93ae96a7-1db7-4cb4-a9f1-6d778370b640'; // fichier CSV complet (mis à jour chaque jour)
+const TABULAR_API = 'https://tabular-api.data.gouv.fr/api/resources/';
+const RESTO_CACHE_HOURS = 12;
+const RESTO_SNAPSHOTS = { angers: 'data/restos-angers.json' }; // OSM, affichage immédiat (centre-ville, 3 km)
+
+const RTYPES = {
+  restaurant: { label: 'Restaurant', plural: 'Restaurants', emoji: '🍽️', g: ['#e85d04', '#ff4fa0'] },
+  rapide: { label: 'Restauration rapide', plural: 'Rapide', emoji: '🍔', g: ['#ff9f1c', '#e85d04'] },
+  cafe: { label: 'Café · brasserie', plural: 'Cafés & brasseries', emoji: '☕', g: ['#6f4e37', '#c08552'] },
+  the: { label: 'Salon de thé · glacier', plural: 'Salons de thé & glaciers', emoji: '🍦', g: ['#ff4fa0', '#b5179e'] },
+};
+const AL_TYPES = {
+  'Restaurant': 'restaurant', 'Hôtel restaurant': 'restaurant', 'Restauration rapide': 'rapide',
+  'Café, bar, brasserie': 'cafe', 'Salon de thé': 'the', 'Glacier': 'the',
+};
+const OSM_RTYPES = { restaurant: 'restaurant', fast_food: 'rapide', cafe: 'cafe', ice_cream: 'the' };
+
+// Familles de cuisine : tag OSM cuisine=* et, à défaut, le nom du restaurant
+const CUISINES = [
+  { id: 'creperie', label: '🥞 Crêperie', re: /crepe|galette|creperie/ },
+  { id: 'pizza', label: '🍕 Pizza & italien', re: /pizz|italian|italien|pasta|trattoria|pasta/ },
+  { id: 'asiatique', label: '🥢 Asiatique', re: /asian|chinese|japanese|sushi|thai|vietnam|korean|ramen|noodle|wok|asiat|chinois|japonais|pho\b|bao\b|dim.?sum/ },
+  { id: 'indien', label: '🍛 Indien', re: /indian|indien|pakistan|nepal|curry|tandoori/ },
+  { id: 'burger', label: '🍔 Burger', re: /burger|american/ },
+  { id: 'orient', label: '🥙 Kebab & Méditerranée', re: /kebab|turkish|lebanese|libanais|greek|grec|mediterr|oriental|moroccan|maroc|couscous|tacos|falafel/ },
+  { id: 'francaise', label: '🥖 Française & régionale', re: /french|regional|francais|brasserie|bistro|bouchon|terroir|savoyard|gastronom/ },
+  { id: 'monde', label: '🌍 Cuisines du monde', re: /mexican|african|africain|spanish|tapas|portugu|brazil|peruv|caribbean|antillais|ethiop|senegal|poke|hawai/ },
+];
+function cuisinesOf(text) {
+  const t = norm(text);
+  return t ? CUISINES.filter((c) => c.re.test(t)).map((c) => c.id) : [];
+}
+
+const RLEVEL = {
+  ok: { cls: 'ok', ico: '♿', txt: 'Accessible en fauteuil', rank: 0 },
+  partiel: { cls: 'warn', ico: '⚠️', txt: 'Accès partiel', rank: 1 },
+  inconnu: { cls: 'info', ico: '❓', txt: 'Accès non renseigné', rank: 2 },
+  non: { cls: 'no', ico: '❌', txt: 'Non accessible', rank: 3 },
+};
+// Une confirmation sur place par la communauté vaut « accessible »
+const restoLevel = (r) => (trustOf(r) === 'communaute' && r.level !== 'non' ? 'ok' : r.level);
+
+/* ---- Acceslibre → fiche accessibilité ---- */
+const isTrue = (v) => v === true, isFalse = (v) => v === false;
+const stepsTxt = (n) => (Number(n) > 0 ? `${n} marche${n > 1 ? 's' : ''}` : 'Marche(s)');
+
+function alA11y(d) {
+  const notes = [], warns = [];
+  let entry = null; // 'oui' | 'partiel' | 'non' | null
+  const ramp = d.entree_marches_rampe; // 'fixe' | 'amovible' | 'aucune' | null
+  if (isTrue(d.entree_plain_pied)) { entry = 'oui'; notes.push('Entrée de plain-pied'); }
+  else if (isTrue(d.entree_pmr)) { entry = 'oui'; notes.push('Entrée dédiée PMR'); }
+  else if (isTrue(d.entree_ascenseur)) { entry = 'oui'; notes.push('Élévateur ou ascenseur à l\'entrée'); }
+  else if (ramp === 'fixe') { entry = 'oui'; notes.push(`${stepsTxt(d.entree_marches)} avec rampe fixe`); }
+  else if (ramp === 'amovible') {
+    entry = isTrue(d.entree_dispositif_appel) ? 'oui' : 'partiel';
+    notes.push(`${stepsTxt(d.entree_marches)} · rampe amovible à demander`);
+  } else if (isFalse(d.entree_plain_pied)) {
+    entry = isTrue(d.entree_aide_humaine) ? 'partiel' : 'non';
+    notes.push(`${stepsTxt(d.entree_marches)} sans rampe${isTrue(d.entree_aide_humaine) ? ' · aide du personnel possible' : ''}`);
+  }
+  const width = Number(d.entree_largeur_mini) || null;
+  if (width) {
+    notes.push(`porte ${width} cm`);
+    if (width < 77) { warns.push(`Passage étroit (${width} cm)`); if (entry === 'oui') entry = 'partiel'; }
+  }
+  if (d.entree_porte_type === 'automatique') notes.push('porte automatique');
+  // Cheminement extérieur avec marches et sans rampe
+  if (isFalse(d.cheminement_ext_plain_pied) && d.cheminement_ext_rampe !== 'fixe' && !isTrue(d.cheminement_ext_ascenseur)) {
+    warns.push(`${stepsTxt(d.cheminement_ext_nombre_marches)} sur le cheminement extérieur`);
+    if (entry === 'oui') entry = 'partiel';
+  }
+  // Intérieur : salle accessible sans marche ?
+  let inside = null;
+  if (isTrue(d.accueil_cheminement_plain_pied)) inside = 'oui';
+  else if (isFalse(d.accueil_cheminement_plain_pied)) {
+    inside = d.accueil_cheminement_rampe === 'fixe' || isTrue(d.accueil_cheminement_ascenseur) ? 'oui' : 'non';
+    if (inside === 'non') { warns.push(`${stepsTxt(d.accueil_cheminement_nombre_marches)} à l'intérieur`); if (entry === 'oui') entry = 'partiel'; }
+  }
+  if (isTrue(d.accueil_retrecissement)) warns.push('Rétrécissement à l\'intérieur');
+  const wc = isTrue(d.sanitaires_adaptes) ? 'oui' : isFalse(d.sanitaires_adaptes) ? 'non' : isFalse(d.sanitaires_presence) ? 'aucun' : null;
+  const parking = isTrue(d.stationnement_pmr) || isTrue(d.stationnement_ext_pmr) ? 'oui'
+    : isFalse(d.stationnement_pmr) || isFalse(d.stationnement_ext_pmr) ? 'non' : null;
+  const labels = Array.isArray(d.labels) ? d.labels : [];
+  return {
+    entry, inside, wc, parking, width, notes, warns,
+    door: [d.entree_porte_type, d.entree_porte_manoeuvre].filter(Boolean).join(', '),
+    call: isTrue(d.entree_dispositif_appel), help: isTrue(d.entree_aide_humaine),
+    staff: d.accueil_personnels === 'formés', hearing: isTrue(d.accueil_equipements_malentendants_presence),
+    transport: isTrue(d.transport_station_presence), th: labels.includes('th'),
+  };
+}
+
+const LEVEL_OF_ENTRY = { oui: 'ok', partiel: 'partiel', non: 'non' };
+function mapAcceslibre(d) {
+  const a = alA11y(d);
+  return {
+    id: `resto-al-${d.id}`, kind: 'resto', source: 'acceslibre', alId: d.id,
+    title: String(d.name || '').trim(), lat: +d.latitude, lon: +d.longitude,
+    rtype: AL_TYPES[d.activite] || 'restaurant', activite: d.activite,
+    address: [d.numero, d.voie].filter(Boolean).join(' '), city: d.commune || state.city,
+    website: safeUrl(d.site_internet || ''), alUrl: safeUrl(d.web_url || ''),
+    cuisines: cuisinesOf(d.name), a11y: a, level: LEVEL_OF_ENTRY[a.entry] || 'inconnu',
+    seedConfirmations: 0,
+  };
+}
+
+/* ---- OpenStreetMap → restaurant ---- */
+const OSM_LEVEL = { yes: 'ok', designated: 'ok', limited: 'partiel', no: 'non' };
+function mapOsmResto(el) {
+  const t = el.tags || {};
+  const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
+  const diet = (k) => ['yes', 'only'].includes(t[`diet:${k}`]);
+  return {
+    id: `resto-osm-${el.type}-${el.id}`, kind: 'resto', source: 'osm', osmType: el.type, osmId: el.id,
+    title: String(t.name || '').trim(), lat, lon,
+    rtype: OSM_RTYPES[t.amenity] || 'restaurant',
+    address: [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' '), city: t['addr:city'] || state.city,
+    website: safeUrl(t.website || t['contact:website'] || ''),
+    phone: String(t.phone || t['contact:phone'] || '').split(';')[0].trim(),
+    hours: t.opening_hours || '',
+    cuisines: [...new Set([...cuisinesOf(String(t.cuisine || '').replace(/[;_]/g, ' ')), ...cuisinesOf(t.name)])],
+    cuisineTxt: String(t.cuisine || '').replace(/_/g, ' ').replace(/;/g, ', '),
+    veg: diet('vegetarian') || diet('vegan') || /vegetarian|vegan/.test(t.cuisine || ''),
+    vegan: diet('vegan'), terrace: t.outdoor_seating === 'yes', takeaway: ['yes', 'only'].includes(t.takeaway),
+    osmWheel: t.wheelchair || '', wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
+    level: OSM_LEVEL[t.wheelchair] || 'inconnu',
+    a11y: { wc: ['yes', 'designated'].includes(t['toilets:wheelchair']) ? 'oui' : t['toilets:wheelchair'] === 'no' ? 'non' : null, notes: [], warns: [] },
+    seedConfirmations: 0,
+  };
+}
+
+// Fusion : même nom (≥ 4 lettres) à moins de 80 m, ou presque même position (< 12 m) avec un nom proche
+function mergeRestos(al, osm) {
+  const out = al.map((r) => ({ ...r }));
+  const used = new Set();
+  for (const o of osm) {
+    const on = norm(o.title);
+    let best = null;
+    for (let i = 0; i < out.length; i++) {
+      if (used.has(i)) continue;
+      const a = out[i], an = norm(a.title);
+      const d = metres(a, o);
+      if (d > 80) continue;
+      const nameHit = on.length > 3 && an.length > 3 && (an.includes(on) || on.includes(an));
+      const firstWord = on.split(' ')[0];
+      if (nameHit || (d < 12 && firstWord.length > 3 && an.includes(firstWord))) {
+        if (!best || d < best.d) best = { i, d };
+      }
+    }
+    if (!best) { out.push(o); continue; }
+    used.add(best.i);
+    const a = out[best.i];
+    out[best.i] = {
+      ...a, source: 'mix', osmType: o.osmType, osmId: o.osmId,
+      website: a.website || o.website, phone: o.phone, hours: o.hours, cuisineTxt: o.cuisineTxt,
+      cuisines: [...new Set([...o.cuisines, ...a.cuisines])], veg: o.veg, vegan: o.vegan,
+      terrace: o.terrace, takeaway: o.takeaway, osmWheel: o.osmWheel, wheelNote: o.wheelNote,
+      level: a.level === 'inconnu' ? o.level : a.level,
+      a11y: { ...a.a11y, wc: a.a11y.wc ?? o.a11y.wc },
+    };
+  }
+  return out;
+}
+
+/* ---- Téléchargement ---- */
+async function fetchJson(url, ms = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    return await res.json();
+  } finally { clearTimeout(timer); }
+}
+
+// L'identifiant du fichier peut changer si data.gouv.fr le remplace : on retrouve alors le CSV le plus complet.
+async function acceslibreRid(refresh = false) {
+  if (!refresh) return ls.get('rs:alRid', ACCESLIBRE_RID);
+  try {
+    const ds = await fetchJson(`https://www.data.gouv.fr/api/1/datasets/${ACCESLIBRE_DATASET}/`);
+    const csv = (ds.resources || []).filter((r) => /csv/i.test(r.format || r.mime || ''))
+      .sort((a, b) => (b.filesize || 0) - (a.filesize || 0))[0];
+    if (csv?.id) { ls.set('rs:alRid', csv.id); return csv.id; }
+  } catch { /* garde l'identifiant connu */ }
+  return ACCESLIBRE_RID;
+}
+
+const AL_COLUMNS = ['id', 'name', 'activite', 'numero', 'voie', 'commune', 'latitude', 'longitude', 'site_internet', 'web_url',
+  'cheminement_ext_plain_pied', 'cheminement_ext_rampe', 'cheminement_ext_ascenseur', 'cheminement_ext_nombre_marches',
+  'entree_plain_pied', 'entree_marches', 'entree_marches_rampe', 'entree_ascenseur', 'entree_pmr', 'entree_largeur_mini',
+  'entree_porte_type', 'entree_porte_manoeuvre', 'entree_dispositif_appel', 'entree_aide_humaine',
+  'accueil_cheminement_plain_pied', 'accueil_cheminement_rampe', 'accueil_cheminement_ascenseur', 'accueil_cheminement_nombre_marches',
+  'accueil_retrecissement', 'accueil_personnels', 'accueil_equipements_malentendants_presence',
+  'sanitaires_presence', 'sanitaires_adaptes', 'stationnement_pmr', 'stationnement_ext_pmr', 'transport_station_presence', 'labels'].join(',');
+
+async function fetchAcceslibre(center, km) {
+  const dLat = km / 110.54, dLon = km / (111.32 * Math.cos(center.lat * Math.PI / 180));
+  const box = {
+    latitude__greater: (center.lat - dLat).toFixed(5), latitude__less: (center.lat + dLat).toFixed(5),
+    longitude__greater: (center.lon - dLon).toFixed(5), longitude__less: (center.lon + dLon).toFixed(5),
+  };
+  // « Café, bar, brasserie » contient une virgule : requête séparée (la virgule sépare les valeurs de __in)
+  const filters = [
+    { activite__in: 'Restaurant,Restauration rapide,Hôtel restaurant,Salon de thé,Glacier' },
+    { activite__exact: 'Café, bar, brasserie' },
+  ];
+  const run = async (rid) => {
+    const rows = [];
+    await Promise.all(filters.map(async (f) => {
+      let url = `${TABULAR_API}${rid}/data/?${new URLSearchParams({ ...f, ...box, page_size: '200', columns: AL_COLUMNS })}`;
+      for (let page = 0; url && page < 8; page++) { // 1 600 lieux au plus par type
+        const j = await fetchJson(url);
+        rows.push(...(j.data || []));
+        url = j.links?.next || null;
+      }
+    }));
+    return rows;
+  };
+  let rows;
+  try { rows = await run(await acceslibreRid()); }
+  catch (err) {
+    if (err.status !== 404 && err.status !== 400) throw err;
+    rows = await run(await acceslibreRid(true)); // fichier remplacé : on retrouve le nouveau
+  }
+  return rows.map(mapAcceslibre)
+    .filter((r) => r.title && Number.isFinite(r.lat) && Number.isFinite(r.lon) && metres(center, r) <= km * 1000);
+}
+
+function restosQuery(center, km) {
+  return `[out:json][timeout:25];
+nwr["amenity"~"^(restaurant|fast_food|cafe|ice_cream)$"]["name"](around:${Math.round(km * 1000)},${center.lat.toFixed(5)},${center.lon.toFixed(5)});
+out center tags;`;
+}
+async function fetchOsmRestos(center, km) {
+  const json = await overpassFetch(restosQuery(center, km), 35000);
+  return osmRestosFrom(json.elements || []);
+}
+function osmRestosFrom(elements) {
+  const seen = new Set();
+  return elements.map(mapOsmResto)
+    .filter((r) => r.title && Number.isFinite(r.lat) && !seen.has(r.id) && seen.add(r.id));
+}
+async function loadRestoSnapshot(city, center, km) {
+  const url = RESTO_SNAPSHOTS[norm(city)];
+  if (!url) return [];
+  try {
+    const snap = await fetchJson(url);
+    const T = { n: 'node', w: 'way', r: 'relation' };
+    // rows : [type, id, amenity, nom, lat, lon, {tags utiles}]
+    const els = (snap.rows || []).map(([t, id, amenity, name, lat, lon, tags]) => ({ type: T[t] || 'node', id, lat, lon, tags: { ...tags, amenity, name } }));
+    return osmRestosFrom(els).filter((r) => metres(center, r) <= km * 1000);
+  } catch { return []; }
+}
+
+/* ---- Chargement : affichage immédiat (cache / instantané), puis Acceslibre (rapide) et OSM (plus lent) ---- */
+let restoRun = 0;
+async function loadRestos(force = false) {
+  const run = ++restoRun;
+  const km = state.rRadius;
+  state.restosStatus = 'loading';
+  state.restosSrc = { al: 'loading', osm: 'loading' };
+  renderRestos();
+  const center = state.rCenter || await cityCenter(state.city);
+  if (run !== restoRun) return;
+  if (!center) { state.restosStatus = 'error'; state.restosErr = 'Ville introuvable'; renderRestos(); return; }
+  state.rOrigin = center;
+  const key = `restos:${center.lat.toFixed(3)},${center.lon.toFixed(3)}:${km}`;
+  const cached = await IDB.get(key).catch(() => null);
+  if (run !== restoRun) return;
+  if (!force && cached && Date.now() - cached.t < RESTO_CACHE_HOURS * 3600e3) {
+    state.restos = cached.items; state.restosStatus = 'ok'; state.restosSrc = cached.src; renderRestos(); return;
+  }
+  let al = [], osm = state.rCenter ? [] : await loadRestoSnapshot(state.city, center, km);
+  if (run !== restoRun) return;
+  const show = () => {
+    if (run !== restoRun) return;
+    state.restos = mergeRestos(al, osm);
+    if (!state.restos.length && cached?.items?.length) state.restos = cached.items; // hors ligne : ancienne liste
+    state.restosStatus = state.restos.length || (state.restosSrc.al !== 'loading' && state.restosSrc.osm !== 'loading') ? 'ok' : 'loading';
+    renderRestos();
+  };
+  if (osm.length || cached?.items?.length) show();
+  await Promise.allSettled([
+    fetchAcceslibre(center, km).then((r) => { al = r; state.restosSrc.al = 'ok'; })
+      .catch((e) => { console.warn('[Acceslibre]', e); state.restosSrc.al = 'error'; }).finally(show),
+    fetchOsmRestos(center, km).then((r) => { if (r.length) osm = r; state.restosSrc.osm = 'ok'; })
+      .catch((e) => { console.warn('[Overpass restos]', e); state.restosSrc.osm = osm.length ? 'snapshot' : 'error'; }).finally(show),
+  ]);
+  if (run !== restoRun) return;
+  if (!state.restos.length && state.restosSrc.al === 'error' && state.restosSrc.osm === 'error') state.restosStatus = 'error';
+  else if (state.restosSrc.al === 'ok' || state.restosSrc.osm === 'ok') {
+    IDB.set(key, { t: Date.now(), items: state.restos, src: { ...state.restosSrc } }).catch(() => {});
+  }
+  renderRestos();
+}
+
+/* ---- Filtres, tri, rendu ---- */
+function restoDistance(r) { return state.rOrigin ? metres(state.rOrigin, r) : 0; }
+const fmtDist = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
+
+function filteredRestos() {
+  const f = state.rFlags;
+  let list = f.has('fav') ? Object.values(Favs.all()).filter((x) => kindOf(x) === 'resto') : state.restos;
+  if (state.rType !== 'all') list = list.filter((r) => r.rtype === state.rType);
+  if (state.rLevel === 'ok') list = list.filter((r) => restoLevel(r) === 'ok');
+  if (state.rLevel === 'partiel') list = list.filter((r) => ['ok', 'partiel'].includes(restoLevel(r)));
+  if (f.has('wc')) list = list.filter((r) => r.a11y?.wc === 'oui');
+  if (f.has('parking')) list = list.filter((r) => r.a11y?.parking === 'oui');
+  if (f.has('verified')) list = list.filter((r) => r.source !== 'osm' || trustOf(r) === 'communaute');
+  if (f.has('terrace')) list = list.filter((r) => r.terrace);
+  if (f.has('veg')) list = list.filter((r) => r.veg);
+  if (state.rCuisine !== 'all') list = list.filter((r) => r.cuisines?.includes(state.rCuisine));
+  const q = norm(state.rQuery);
+  if (q) list = list.filter((r) => norm(`${r.title} ${r.cuisineTxt || ''} ${r.address || ''}`).includes(q));
+  const dist = new Map(list.map((r) => [r.id, restoDistance(r)]));
+  const rank = (r) => RLEVEL[restoLevel(r)].rank;
+  return [...list].sort(state.rSort === 'dist'
+    ? (a, b) => dist.get(a.id) - dist.get(b.id)
+    : (a, b) => rank(a) - rank(b) || (b.a11y?.wc === 'oui') - (a.a11y?.wc === 'oui') || dist.get(a.id) - dist.get(b.id));
+}
+
+function restoEntryLine(r) {
+  const a = r.a11y || {};
+  const parts = [...(a.notes || [])];
+  if (!parts.length && r.source !== 'acceslibre') {
+    if (r.osmWheel === 'yes' || r.osmWheel === 'designated') parts.push('Accès fauteuil indiqué sur OpenStreetMap');
+    if (r.osmWheel === 'limited') parts.push('Accès partiel indiqué sur OpenStreetMap');
+    if (r.osmWheel === 'no') parts.push('Non accessible d\'après OpenStreetMap');
+  }
+  return parts.join(' · ');
+}
+
+function restoBadges(r, { inSheet = false } = {}) {
+  const lv = RLEVEL[restoLevel(r)];
+  const a = r.a11y || {};
+  const b = [`<span class="badge ${lv.cls}"><span aria-hidden="true">${lv.ico}</span> ${lv.txt}</span>`];
+  if (a.wc === 'oui') b.push('<span class="badge ok"><span aria-hidden="true">🚻</span> WC adapté</span>');
+  if (a.parking === 'oui') b.push('<span class="badge ok"><span aria-hidden="true">🅿️</span> Parking PMR</span>');
+  if (a.th) b.push('<span class="badge trust-community"><span aria-hidden="true">🏷</span> Tourisme &amp; Handicap</span>');
+  if (r.terrace) b.push('<span class="badge info"><span aria-hidden="true">🌤</span> Terrasse</span>');
+  if (r.veg) b.push(`<span class="badge info"><span aria-hidden="true">🌱</span> ${r.vegan ? 'Vegan' : 'Végétarien'}</span>`);
+  if (trustOf(r) === 'communaute') b.push('<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil</span>');
+  else if (r.source !== 'osm') b.push('<span class="badge trust-community"><span aria-hidden="true">🏛</span> acceslibre</span>');
+  else if (inSheet) b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>');
+  return b.map(li).join('');
+}
+
+function restoCard(r) {
+  const t = RTYPES[r.rtype] || RTYPES.restaurant;
+  const d = restoDistance(r);
+  const cuis = (r.cuisines || []).map((id) => CUISINES.find((c) => c.id === id)?.label).filter(Boolean)[0];
+  const entry = restoEntryLine(r);
+  const warns = r.a11y?.warns || [];
+  return `
+  <div class="place-wrap">
+  <a class="card card-place" href="#resto/${encodeURIComponent(r.id)}">
+    <div class="place-ico" style="--g1:${t.g[0]};--g2:${t.g[1]}" aria-hidden="true">${t.emoji}</div>
+    <div class="card-body">
+      <p class="card-cat">${esc(t.label)}${cuis ? ` · ${esc(cuis.replace(/^\S+\s/, ''))}` : ''}${d ? ` · ${fmtDist(d)}` : ''}${Favs.has(r.id) ? ' · ⭐' : ''}</p>
+      <h2 class="card-title">${esc(r.title)}</h2>
+      ${r.address ? `<p class="card-meta">📍 ${esc(r.address)}</p>` : ''}
+      ${entry ? `<p class="card-meta resto-entry">♿ ${esc(capitalize(entry))}</p>` : ''}
+      ${warns.length ? `<p class="card-meta resto-warn">⚠️ ${esc(warns.join(' · '))}</p>` : ''}
+      <ul class="badges" aria-label="Accessibilité">${restoBadges(r)}</ul>
+    </div>
+  </a>
+  </div>`;
+}
+
+function restoSourcesLine() {
+  const s = state.restosSrc || {};
+  const t = { loading: '⏳', ok: '✓', error: '✗ indisponible', snapshot: '✓ (copie locale)' };
+  return `acceslibre ${t[s.al] || ''} · OpenStreetMap ${t[s.osm] || ''}`;
+}
+
+function renderRestos() {
+  const box = $('#restos-list');
+  if (!box) return;
+  const where = state.rCenter ? 'ma position' : state.city;
+  $('#restos-where').textContent = where;
+  if (state.restosStatus === 'loading' && !state.restos.length && !state.rFlags.has('fav')) {
+    box.innerHTML = '<div class="skeleton short"></div><div class="skeleton short"></div><div class="skeleton short"></div>';
+    $('#restos-count').textContent = 'Recherche des restaurants et de leur accessibilité…';
+    return;
+  }
+  if (state.restosStatus === 'error' && !state.rFlags.has('fav')) {
+    box.innerHTML = `<div class="empty"><b aria-hidden="true">📡</b>Impossible de charger les restaurants${state.restosErr ? ` (${esc(state.restosErr)})` : ''}.<br><button type="button" class="btn btn-ghost" id="restos-retry">Réessayer</button></div>`;
+    $('#restos-count').textContent = '';
+    $('#restos-retry')?.addEventListener('click', () => loadRestos(true));
+    return;
+  }
+  fillCuisineSelect();
+  const list = filteredRestos();
+  const shown = list.slice(0, 120);
+  box.innerHTML = list.length ? shown.map(restoCard).join('')
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun restaurant pour ces filtres.${state.rRadius < 5 ? '<br>Essayez un rayon plus grand.' : ''}</div>`;
+  const ok = list.filter((r) => restoLevel(r) === 'ok').length;
+  const wc = list.filter((r) => r.a11y?.wc === 'oui').length;
+  $('#restos-count').textContent = `${list.length} restaurant${list.length > 1 ? 's' : ''} · ♿ ${ok} accessible${ok > 1 ? 's' : ''} · 🚻 ${wc} avec WC adapté${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
+  $('#restos-src').textContent = `Sources : ${restoSourcesLine()}`;
+  if (state.rView === 'map') renderRestosMap(list);
+}
+
+// Liste des cuisines : seulement celles présentes autour de la ville choisie
+function fillCuisineSelect() {
+  const sel = $('#r-cuisine');
+  if (!sel) return;
+  const n = new Map();
+  state.restos.forEach((r) => (r.cuisines || []).forEach((c) => n.set(c, (n.get(c) || 0) + 1)));
+  const sig = [...n.entries()].map((e) => e.join(':')).join('|');
+  if (sel.dataset.sig === sig) return;
+  sel.dataset.sig = sig;
+  sel.innerHTML = `<option value="all">Toutes cuisines</option>${CUISINES.filter((c) => n.has(c.id) || c.id === state.rCuisine)
+    .map((c) => `<option value="${c.id}">${c.label} (${n.get(c.id) || 0})</option>`).join('')}`;
+  sel.value = state.rCuisine;
+}
+
+let restosLayer;
+function renderRestosMap(list = filteredRestos()) {
+  if (typeof L === 'undefined') return;
+  const o = state.rOrigin || { lat: 47.4712, lon: -0.5518 };
+  if (!state.restosMap) {
+    state.restosMap = L.map('restos-map').setView([o.lat, o.lon], 15);
+    tileLayer().addTo(state.restosMap);
+  }
+  restosLayer?.remove();
+  restosLayer = L.layerGroup().addTo(state.restosMap);
+  const pts = [];
+  const cls = { ok: 'w-yes', partiel: 'w-limited', non: 'w-no', inconnu: 'w-unknown' };
+  for (const r of list.slice(0, 400)) {
+    const lv = restoLevel(r), t = RTYPES[r.rtype] || RTYPES.restaurant;
+    L.marker([r.lat, r.lon], { icon: pinIcon(t.emoji, cls[lv]), title: `${r.title} — ${RLEVEL[lv].txt}`, alt: r.title })
+      .bindPopup(`<strong>${esc(r.title)}</strong><br>${RLEVEL[lv].ico} ${RLEVEL[lv].txt}${r.a11y?.wc === 'oui' ? '<br>🚻 WC adapté' : ''}<br><a href="#resto/${encodeURIComponent(r.id)}">Voir la fiche</a>`)
+      .addTo(restosLayer);
+    pts.push([r.lat, r.lon]);
+  }
+  if (state.rCenter) L.circleMarker([o.lat, o.lon], { radius: 8, color: '#2b7fff', fillOpacity: 0.8 }).bindTooltip('Vous êtes ici').addTo(restosLayer);
+  setTimeout(() => { state.restosMap.invalidateSize(); if (pts.length) state.restosMap.fitBounds(pts, { padding: [30, 30], maxZoom: 17 }); }, 50);
+}
+
+function setRestosView(v) {
+  state.rView = v;
+  $('#rview-list').setAttribute('aria-pressed', String(v === 'list'));
+  $('#rview-map').setAttribute('aria-pressed', String(v === 'map'));
+  $('#restos-list').hidden = v !== 'list';
+  $('#restos-map').hidden = v !== 'map';
+  if (v === 'map') renderRestosMap();
+}
+
+function restoNear() {
+  if (state.rCenter) { state.rCenter = null; $('#r-near').setAttribute('aria-pressed', 'false'); loadRestos(); return; }
+  if (!navigator.geolocation) return toast('Géolocalisation indisponible');
+  toast('📍 Recherche de votre position…');
+  navigator.geolocation.getCurrentPosition((p) => {
+    state.rCenter = { lat: p.coords.latitude, lon: p.coords.longitude };
+    $('#r-near').setAttribute('aria-pressed', 'true');
+    loadRestos();
+  }, () => toast('Position refusée ou indisponible'), { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
+}
+
+/* ---- Fiche restaurant ---- */
+function restoSheet(r) {
+  const t = RTYPES[r.rtype] || RTYPES.restaurant;
+  const a = r.a11y || {};
+  const lv = RLEVEL[restoLevel(r)];
+  const d = restoDistance(r);
+  const row = (label, val) => `<div class="truth-row"><dt>${label}</dt><dd>${val}</dd></div>`;
+  const tri = (v) => triBadge(v === 'oui' ? 'oui' : v === 'non' || v === 'aucun' ? 'non' : 'averifier');
+  const entryBadge = a.entry === 'partiel' || (!a.entry && r.level === 'partiel') ? '<span class="badge warn">⚠️ Partielle</span>'
+    : tri(a.entry || (r.level === 'ok' ? 'oui' : r.level === 'non' ? 'non' : null));
+  const osmEdit = r.osmType ? `https://www.openstreetmap.org/edit?${r.osmType}=${r.osmId}` : '';
+  const phone = r.phone && /^[+\d][\d\s.()-]{5,}$/.test(r.phone) ? r.phone : '';
+  const extras = [
+    a.call ? '🔔 Sonnette ou dispositif d\'appel à l\'entrée' : '',
+    a.help ? '🙋 Aide du personnel possible à l\'entrée' : '',
+    a.staff ? '👥 Personnel formé à l\'accueil des personnes handicapées' : '',
+    a.hearing ? '🦻 Équipement pour malentendants' : '',
+    a.transport ? '🚌 Arrêt de transport en commun à proximité' : '',
+    a.door ? `🚪 Porte ${esc(a.door)}` : '',
+  ].filter(Boolean);
+  return `
+  <div class="sheet-hero" style="--g1:${t.g[0]};--g2:${t.g[1]}"><span aria-hidden="true">${t.emoji}</span></div>
+  <div class="sheet-body">
+    <p class="kicker">${t.emoji} ${esc(t.label)}${r.cuisineTxt ? ` · ${esc(r.cuisineTxt)}` : ''}</p>
+    <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(r.title)}</h2>
+    ${r.address ? `<p class="sheet-meta">📍 ${esc(r.address)}, ${esc(r.city)}${d ? ` · ${fmtDist(d)}` : ''}</p>` : ''}
+    ${r.hours ? `<p class="sheet-meta">🕒 ${esc(r.hours)}</p>` : ''}
+    <ul class="badges">${restoBadges(r, { inSheet: true })}</ul>
+
+    ${actionsHtml(r)}
+    ${phone || r.website ? `<div class="actions-row resto-contact">
+      ${phone ? `<a class="btn btn-ghost" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 Appeler pour réserver</a>` : ''}
+      ${r.website ? `<a class="btn btn-ghost" href="${esc(r.website)}" target="_blank" rel="noopener noreferrer">🌐 Site · menu · réservation<span class="sr-only"> (nouvel onglet)</span></a>` : ''}
+    </div>` : ''}
+
+    <section class="sheet-section" aria-labelledby="resto-h">
+      <h3 id="resto-h">♿ Fiche Vérité PMR</h3>
+      <p class="resto-level badge ${lv.cls}"><span aria-hidden="true">${lv.ico}</span> ${lv.txt}</p>
+      <dl class="truth">
+        ${row('♿ Entrée en fauteuil', entryBadge)}
+        ${a.notes?.length ? row('🚪 Détail de l\'entrée', esc(capitalize(a.notes.join(' · ')))) : ''}
+        ${a.width ? row('📏 Largeur de passage', `${a.width} cm ${a.width >= 80 ? '<span class="badge ok">OK</span>' : a.width >= 77 ? '<span class="badge warn">juste</span>' : '<span class="badge no">étroit</span>'}`) : ''}
+        ${r.source !== 'osm' ? row('🍽 Salle sans marche', tri(a.inside)) : ''}
+        ${row('🚻 Toilettes adaptées', a.wc === 'aucun' ? '<span class="badge info">Pas de toilettes</span>' : tri(a.wc))}
+        ${r.source !== 'osm' ? row('🅿️ Parking PMR', tri(a.parking)) : ''}
+        ${row('🏅 Niveau de confiance', trustOf(r) === 'communaute' ? trustBadge(r) : r.source !== 'osm'
+          ? '<span class="badge trust-community">🏛 Déclaré sur acceslibre</span>' : '<span class="badge warn">❓ OpenStreetMap, non vérifié</span>')}
+      </dl>
+      ${a.warns?.length ? `<p class="help resto-warn">⚠️ ${esc(a.warns.join(' · '))}</p>` : ''}
+      ${extras.length ? `<ul class="resto-extras">${extras.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
+      ${r.wheelNote ? `<p class="help">📝 ${esc(r.wheelNote)}</p>` : ''}
+      ${confirmHtml(r)}
+      <p class="help">Sources : ${r.source !== 'osm' ? 'acceslibre (base nationale de l\'accessibilité, data.gouv.fr)' : ''}${r.source === 'mix' ? ' et ' : ''}${r.source !== 'acceslibre' ? 'OpenStreetMap' : ''}.
+        Une info fausse ou manquante ?</p>
+      <div class="actions-row">
+        ${r.alUrl ? `<a class="btn btn-ghost" href="${esc(r.alUrl)}" target="_blank" rel="noopener">🏛 Fiche complète acceslibre<span class="sr-only"> (nouvel onglet)</span></a>`
+          : `<a class="btn btn-ghost" href="https://acceslibre.beta.gouv.fr/contrib/start/" target="_blank" rel="noopener">🏛 Ajouter sur acceslibre<span class="sr-only"> (nouvel onglet)</span></a>`}
+        ${osmEdit ? `<a class="btn btn-ghost" href="${esc(osmEdit)}" target="_blank" rel="noopener">🗺️ Corriger sur OSM<span class="sr-only"> (nouvel onglet)</span></a>` : ''}
+      </div>
     </section>
   </div>`;
 }
@@ -2373,10 +2919,11 @@ async function setupWalkSheet(item) {
    13. AGENDA × LIEUX : où se passe chaque sortie, et ce lieu est-il accessible ?
    Chaque événement OpenAgenda est rapproché d'un lieu OSM (même nom à moins de 1,5 km, ou à moins de 40 m).
    ===================================================================== */
-let placeMemo = { n: -1, map: new Map() };
+let placeMemo = { arr: null, map: new Map() };
 function placeForEvent(e) {
   if (!state.places.length) return null;
-  if (placeMemo.n !== state.places.length) placeMemo = { n: state.places.length, map: new Map() };
+  // Recalcul quand la liste des lieux change (nouvelle ville, mise à jour OSM), même à nombre égal
+  if (placeMemo.arr !== state.places) placeMemo = { arr: state.places, map: new Map() };
   if (placeMemo.map.has(e.id)) return placeMemo.map.get(e.id);
   const vn = norm(e.venue || '');
   const pos = Number.isFinite(+e.lat) && Number.isFinite(+e.lon) && e.lat !== null ? { lat: +e.lat, lon: +e.lon } : null;
@@ -2442,11 +2989,13 @@ function eventsAtPlaceHtml(p) {
 function activeFilterBox() {
   if (!$('#panel-sorties').hidden) return $(`#panel-sorties [data-filters="${$('#places-view').hidden ? 'agenda' : 'places'}"]`);
   if (!$('#panel-balades').hidden) return $('#panel-balades [data-filters="balades"]');
+  if (!$('#panel-restos').hidden) return $('#panel-restos [data-filters="restos"]');
   return null;
 }
 
 function activeFilterCount() {
   if (!$('#panel-balades').hidden) return (state.equip !== 'all') + state.walkFavOnly;
+  if (!$('#panel-restos').hidden) return (state.rType !== 'all') + (state.rLevel !== 'all') + state.rFlags.size + (state.rCuisine !== 'all') + Boolean(state.rQuery);
   if (!$('#panel-sorties').hidden && !$('#places-view').hidden) return (state.pcat !== 'all') + state.pStyles.size + state.pAccess + state.pFav + state.pNight;
   return state.filters.size + state.styles.size;
 }
@@ -2462,7 +3011,8 @@ function updateDock() {
   $('#dock-count').hidden = !n;
   $('#dock-filters').setAttribute('aria-label', `Filtres${n ? ` (${n} actif${n > 1 ? 's' : ''})` : ''}`);
   // Bouton Liste / Carte du dock : seulement là où une carte existe
-  const mapBtn = !$('#panel-balades').hidden ? $('#view-map') : !$('#places-view').hidden && !$('#panel-sorties').hidden ? $('#pview-map') : null;
+  const mapBtn = !$('#panel-balades').hidden ? $('#view-map') : !$('#panel-restos').hidden ? $('#rview-map')
+    : !$('#places-view').hidden && !$('#panel-sorties').hidden ? $('#pview-map') : null;
   $('#dock-view').hidden = !mapBtn;
   if (mapBtn) {
     const onMap = mapBtn.getAttribute('aria-pressed') === 'true';
@@ -2492,17 +3042,19 @@ function setupFilterSheet() {
   $('#fsheet-done').addEventListener('click', () => dlg.close());
   $('#dock-filters').addEventListener('click', open);
   $('#dock-view').addEventListener('click', () => {
-    const list = !$('#panel-balades').hidden ? ['#view-list', '#view-map'] : ['#pview-list', '#pview-map'];
+    const list = !$('#panel-balades').hidden ? ['#view-list', '#view-map'] : !$('#panel-restos').hidden ? ['#rview-list', '#rview-map'] : ['#pview-list', '#pview-map'];
     const onMap = $(list[1]).getAttribute('aria-pressed') === 'true';
     $(onMap ? list[0] : list[1]).click();
     updateDock();
   });
   // Le compteur suit chaque changement de filtre, d'onglet ou de vue
   document.addEventListener('click', (e) => { if (e.target.closest('.chip, [role="tab"], #sub-agenda, #sub-places, .view-toggle button')) setTimeout(updateDock, 0); });
-  document.addEventListener('change', (e) => { if (e.target.name === 'equip') updateDock(); });
+  document.addEventListener('change', (e) => { if (e.target.name === 'equip' || e.target.closest?.('[data-filters="restos"]')) updateDock(); });
+  document.addEventListener('input', (e) => { if (e.target.id === 'r-search') updateDock(); });
   window.addEventListener('hashchange', () => setTimeout(updateDock, 0));
   // Dans le tiroir, le compteur du bouton « Voir les résultats » reflète la liste à jour
-  const countOf = () => (!$('#panel-balades').hidden ? $('#walks-count') : !$('#places-view').hidden ? $('#places-count') : $('#events-count'))?.textContent || '';
+  const countOf = () => (!$('#panel-balades').hidden ? $('#walks-count') : !$('#panel-restos').hidden ? $('#restos-count')
+    : !$('#places-view').hidden ? $('#places-count') : $('#events-count'))?.textContent || '';
   new MutationObserver(() => { $('#fsheet-done').textContent = `Voir les résultats${countOf() ? ` · ${countOf().split(' · ')[0]}` : ''}`; })
     .observe($('#main'), { subtree: true, characterData: true, childList: true });
   updateDock();
@@ -2551,7 +3103,7 @@ function openSheet(item) {
   currentItem = item;
   const k = kindOf(item);
   const isWalk = k === 'walk';
-  $('#sheet-content').innerHTML = k === 'walk' ? walkSheet(item) : k === 'place' ? placeSheet(item) : eventSheet(item);
+  $('#sheet-content').innerHTML = k === 'walk' ? walkSheet(item) : k === 'place' ? placeSheet(item) : k === 'resto' ? restoSheet(item) : eventSheet(item);
   const dlg = $('#sheet');
   if (!dlg.open) { lastFocus = document.activeElement; dlg.showModal(); }
   $('#sheet-title').focus();
@@ -2577,7 +3129,7 @@ async function onSheetAction(act) {
     const b = $('[data-act="fav"]');
     b.setAttribute('aria-pressed', String(on));
     b.textContent = `⭐ ${on ? 'Favori' : 'Favoris'}`;
-    renderEvents(); renderWalks(); renderPlaces();
+    renderEvents(); renderWalks(); renderPlaces(); renderRestos();
     if (kindOf(item) === 'walk') {
       if (on) {
         $('#offline-state') && ($('#offline-state').textContent = '⏳ Enregistrement pour le hors-ligne…');
@@ -2612,7 +3164,7 @@ async function onSheetAction(act) {
       state.confirmations = await Store.confirmations();
       toast('✅ Merci ! Confirmation enregistrée');
       openSheet(item); // rafraîchit la fiche
-      renderEvents(); renderWalks(); renderPlaces(); renderVerify();
+      renderEvents(); renderWalks(); renderPlaces(); renderRestos(); renderVerify();
     } catch (err) {
       console.error(err);
       toast('Échec de l\'enregistrement, réessayez');
@@ -2734,7 +3286,7 @@ async function onSubmit(ev) {
 /* ---------------------------------------------------------------------
    13. ONGLETS + ROUTAGE PAR HASH (#sorties, #balades, #proposer, #event/ID, #walk/ID)
    --------------------------------------------------------------------- */
-const TABS = ['sorties', 'balades', 'proposer'];
+const TABS = ['sorties', 'balades', 'restos', 'proposer'];
 
 let currentTab = 'sorties';
 function showTab(name) {
@@ -2748,6 +3300,8 @@ function showTab(name) {
   }
   if (name === 'balades' && state.trailsStatus === 'idle') loadTrails();
   if (name === 'balades' && state.view === 'map') renderWalksMap();
+  if (name === 'restos' && state.restosStatus === 'idle') loadRestos();
+  if (name === 'restos' && state.rView === 'map') renderRestosMap();
   if (name === 'proposer' && !$('#verify-view').hidden) renderVerify();
 }
 
@@ -2757,10 +3311,24 @@ function route() {
   const id = rest.join('/');
   // Une fiche s'ouvre par-dessus l'onglet courant (on reste sur « Proposer » si on vérifie une fiche)
   if (kind === 'event' && id) { if (currentTab !== 'proposer') showTab('sorties'); openSheet(findItem(id)); return; }
-  if (kind === 'walk' && id) { if (currentTab !== 'proposer') showTab('balades'); openSheet(findItem(id)); return; }
-  if (kind === 'place' && id) { if (currentTab !== 'proposer') { showTab('sorties'); setSub('places'); } openSheet(findItem(id)); return; }
+  if (kind === 'walk' && id) { if (currentTab !== 'proposer') showTab('balades'); openWhenReady(id, 'trailsStatus', () => loadTrails()); return; }
+  if (kind === 'place' && id) { if (currentTab !== 'proposer') { showTab('sorties'); setSub('places'); } openWhenReady(id, 'placesStatus', () => loadPlaces()); return; }
+  if (kind === 'resto' && id) { if (currentTab !== 'proposer') showTab('restos'); openWhenReady(id, 'restosStatus', () => loadRestos()); return; }
   closeSheet();
   if (TABS.includes(kind)) showTab(kind);
+}
+
+// Lien partagé (#place/…, #walk/…, #resto/…) ouvert à froid : la liste n'est pas encore chargée.
+// On attend son chargement avant d'ouvrir la fiche (avant : « Fiche introuvable »).
+async function openWhenReady(id, statusKey, loader) {
+  let item = findItem(id);
+  if (!item) {
+    // showTab/setSub ont peut-être déjà lancé le chargement : on l'attend au lieu d'en relancer un second
+    if (state[statusKey] === 'idle' || state[statusKey] === 'error') loader();
+    for (let i = 0; i < 240 && state[statusKey] === 'loading' && !findItem(id); i++) await new Promise((r) => setTimeout(r, 250));
+    item = findItem(id);
+  }
+  if (decodeURIComponent(location.hash.slice(1)).endsWith(id)) openSheet(item);
 }
 
 /* ---------------------------------------------------------------------
@@ -2808,6 +3376,33 @@ function bind() {
   // Ville
   $('#city-form').addEventListener('submit', (e) => { e.preventDefault(); setCity($('#city-input').value); });
   $('#geo-btn').addEventListener('click', geolocateCity);
+
+  // Restaurants
+  $$('.chip[data-rtype]').forEach((chip) => chip.addEventListener('click', () => {
+    state.rType = chip.dataset.rtype;
+    $$('.chip[data-rtype]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+    renderRestos();
+  }));
+  $$('.chip[data-rlevel]').forEach((chip) => chip.addEventListener('click', () => {
+    state.rLevel = chip.dataset.rlevel;
+    $$('.chip[data-rlevel]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+    renderRestos();
+  }));
+  $$('.chip[data-rflag]').forEach((chip) => chip.addEventListener('click', () => {
+    const f = chip.dataset.rflag;
+    state.rFlags.has(f) ? state.rFlags.delete(f) : state.rFlags.add(f);
+    chip.setAttribute('aria-pressed', String(state.rFlags.has(f)));
+    renderRestos();
+  }));
+  $('#r-cuisine').addEventListener('change', (e) => { state.rCuisine = e.target.value; renderRestos(); });
+  $('#r-sort').addEventListener('change', (e) => { state.rSort = e.target.value; renderRestos(); });
+  $('#r-radius').value = String(state.rRadius);
+  $('#r-radius').addEventListener('change', (e) => { state.rRadius = +e.target.value; ls.set('rs:rRadius', state.rRadius); loadRestos(); });
+  let rTimer;
+  $('#r-search').addEventListener('input', (e) => { clearTimeout(rTimer); rTimer = setTimeout(() => { state.rQuery = e.target.value; renderRestos(); }, 250); });
+  $('#r-near').addEventListener('click', restoNear);
+  $('#rview-list').addEventListener('click', () => setRestosView('list'));
+  $('#rview-map').addEventListener('click', () => setRestosView('map'));
 
   // Sous-onglets Agenda / Bars & salles
   $('#sub-agenda').addEventListener('click', () => setSub('agenda'));

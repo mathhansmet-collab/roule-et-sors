@@ -1,9 +1,9 @@
 /* Roule & Sors — service worker
    - Coquille de l'app en cache (fonctionne hors-ligne)
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
-   - APIs (OpenAgenda, Nominatim, Supabase) : réseau uniquement
+   - APIs (OpenAgenda, acceslibre/data.gouv, Overpass, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v23'; // [Maintenance 06/12/2026]
+const VERSION = 'rs-v24';
 const SHELL = [
   './',
   './index.html',
@@ -14,6 +14,7 @@ const SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './data/lieux-angers.json',
+  './data/restos-angers.json',
   './data/oa-index.json', // [Maintenance] index villes → agendas : disponible hors ligne aussi
   './vendor/leaflet/leaflet.css',
   './vendor/leaflet/leaflet.js',

@@ -13,9 +13,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Roule &amp; Sors">
 
+  <!-- Connexions anticipées vers les API utilisées dès l'ouverture -->
+  <link rel="preconnect" href="https://api.openagenda.com" crossorigin>
+  <link rel="preconnect" href="https://tabular-api.data.gouv.fr" crossorigin>
+  <link rel="dns-prefetch" href="https://geo.api.gouv.fr">
+  <link rel="dns-prefetch" href="https://tile.openstreetmap.org">
+
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=23">
+  <link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -193,7 +199,73 @@
       <div id="walks-map" class="map" hidden role="region" aria-label="Carte des balades"></div>
     </section>
 
-    <!-- ============ ONGLET 3 : PROPOSER / VÉRIFIER ============ -->
+    <!-- ============ ONGLET 3 : RESTAURANTS ============ -->
+    <section id="panel-restos" class="panel" role="tabpanel" aria-labelledby="tab-restos" hidden>
+      <div class="panel-head">
+        <p class="kicker">Restaurants &amp; cafés</p>
+        <h1 class="title">Bien manger, <span class="accent">sans marche</span></h1>
+      </div>
+
+      <div class="trails-where">
+        <span>📍 Autour de <strong id="restos-where">Angers</strong></span>
+        <label for="r-radius" class="sr-only">Rayon de recherche</label>
+        <select id="r-radius" class="input-sm">
+          <option value="1">1 km</option><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option>
+        </select>
+        <button type="button" class="btn btn-ghost" id="r-near" aria-pressed="false">📍 Autour de moi</button>
+      </div>
+      <div class="banner" role="note">
+        <span aria-hidden="true">🏛</span>
+        <span>Accessibilité d'après <strong>acceslibre</strong> (base nationale, data.gouv.fr : entrée, marches, porte, toilettes, parking) et <strong>OpenStreetMap</strong> (cuisine, horaires, terrasse). Partout en France. Confirmez sur place avec ✅.</span>
+      </div>
+
+      <div class="filters" data-filters="restos">
+        <label for="r-search" class="sr-only">Rechercher un restaurant</label>
+        <input id="r-search" type="search" class="input" placeholder="Nom, cuisine, rue…" autocomplete="off" enterkeyhint="search">
+        <div class="chips" role="group" aria-label="Accès en fauteuil">
+          <button type="button" class="chip" data-rlevel="all" aria-pressed="true">Tous</button>
+          <button type="button" class="chip" data-rlevel="ok" aria-pressed="false">♿ Accessibles</button>
+          <button type="button" class="chip" data-rlevel="partiel" aria-pressed="false">♿ + accès partiel</button>
+        </div>
+        <div class="chips" role="group" aria-label="Équipements">
+          <button type="button" class="chip" data-rflag="wc" aria-pressed="false">🚻 WC adapté</button>
+          <button type="button" class="chip" data-rflag="parking" aria-pressed="false">🅿️ Parking PMR</button>
+          <button type="button" class="chip" data-rflag="verified" aria-pressed="false">🏛 Vérifié</button>
+          <button type="button" class="chip" data-rflag="terrace" aria-pressed="false">🌤 Terrasse</button>
+          <button type="button" class="chip" data-rflag="veg" aria-pressed="false">🌱 Végétarien</button>
+          <button type="button" class="chip" data-rflag="fav" aria-pressed="false">⭐ Favoris</button>
+        </div>
+        <div class="chips" role="group" aria-label="Type d'établissement">
+          <button type="button" class="chip" data-rtype="all" aria-pressed="true">Tous</button>
+          <button type="button" class="chip" data-rtype="restaurant" aria-pressed="false">🍽️ Restaurants</button>
+          <button type="button" class="chip" data-rtype="rapide" aria-pressed="false">🍔 Rapide</button>
+          <button type="button" class="chip" data-rtype="cafe" aria-pressed="false">☕ Cafés &amp; brasseries</button>
+          <button type="button" class="chip" data-rtype="the" aria-pressed="false">🍦 Thé &amp; glaces</button>
+        </div>
+        <div class="resto-selects">
+          <label for="r-cuisine" class="sr-only">Type de cuisine</label>
+          <select id="r-cuisine" class="input-sm"><option value="all">Toutes cuisines</option></select>
+          <label for="r-sort" class="sr-only">Trier</label>
+          <select id="r-sort" class="input-sm">
+            <option value="access">Les plus accessibles d'abord</option>
+            <option value="dist">Les plus proches d'abord</option>
+          </select>
+        </div>
+        <div class="toolbar">
+          <div class="segmented view-toggle" role="group" aria-label="Affichage des restaurants">
+            <button type="button" id="rview-list" aria-pressed="true">☰ Liste</button>
+            <button type="button" id="rview-map" aria-pressed="false">🗺️ Carte</button>
+          </div>
+        </div>
+      </div>
+
+      <p id="restos-count" class="count" aria-live="polite"></p>
+      <p id="restos-src" class="help"></p>
+      <div id="restos-list" class="grid"></div>
+      <div id="restos-map" class="map" hidden role="region" aria-label="Carte des restaurants"></div>
+    </section>
+
+    <!-- ============ ONGLET 4 : PROPOSER / VÉRIFIER ============ -->
     <section id="panel-proposer" class="panel" role="tabpanel" aria-labelledby="tab-proposer" hidden>
       <div class="panel-head">
         <p class="kicker">Communauté</p>
@@ -371,6 +443,9 @@
       <button role="tab" id="tab-balades" aria-controls="panel-balades" aria-selected="false" tabindex="-1" data-tab="balades">
         <span class="tab-ico" aria-hidden="true">🌲</span><span>Balades</span>
       </button>
+      <button role="tab" id="tab-restos" aria-controls="panel-restos" aria-selected="false" tabindex="-1" data-tab="restos">
+        <span class="tab-ico" aria-hidden="true">🍽️</span><span>Restos</span>
+      </button>
       <button role="tab" id="tab-proposer" aria-controls="panel-proposer" aria-selected="false" tabindex="-1" data-tab="proposer">
         <span class="tab-ico" aria-hidden="true">➕</span><span>Proposer</span>
       </button>
@@ -403,6 +478,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=23" type="module"></script>
+  <script src="app.js?v=24" type="module"></script>
 </body>
 </html>
