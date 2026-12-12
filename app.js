@@ -1751,7 +1751,8 @@ function mapAcceslibre(d) {
     rtype: AL_TYPES[d.activite] || 'restaurant', activite: d.activite,
     address: [d.numero, d.voie].filter(Boolean).join(' '), city: d.commune || state.city,
     website: safeUrl(d.site_internet || ''), alUrl: safeUrl(d.web_url || ''),
-    cuisines: cuisinesOf(d.name), a11y: a, level: LEVEL_OF_ENTRY[a.entry] || 'inconnu',
+    cuisines: cuisinesOf(d.name), a11y: a,
+    vegan: /vegan|v[eé]g[eé]talien/i.test(d.name || ''), veg: /vegan|v[eé]g[eé]ta/i.test(d.name || ''), level: LEVEL_OF_ENTRY[a.entry] || 'inconnu',
     seedConfirmations: 0,
   };
 }
@@ -1773,7 +1774,7 @@ function mapOsmResto(el) {
     cuisines: [...new Set([...cuisinesOf(String(t.cuisine || '').replace(/[;_]/g, ' ')), ...cuisinesOf(t.name)])],
     cuisineTxt: String(t.cuisine || '').replace(/_/g, ' ').replace(/;/g, ', '),
     veg: diet('vegetarian') || diet('vegan') || /vegetarian|vegan/.test(t.cuisine || ''),
-    vegan: diet('vegan'), terrace: t.outdoor_seating === 'yes', takeaway: ['yes', 'only'].includes(t.takeaway),
+    vegan: diet('vegan') || /vegan/.test(t.cuisine || '') || /vegan|v[eé]g[eé]talien/i.test(t.name || ''), terrace: t.outdoor_seating === 'yes', takeaway: ['yes', 'only'].includes(t.takeaway),
     osmWheel: t.wheelchair || '', wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
     level: OSM_LEVEL[t.wheelchair] || 'inconnu',
     a11y: { wc: ['yes', 'designated'].includes(t['toilets:wheelchair']) ? 'oui' : t['toilets:wheelchair'] === 'no' ? 'non' : null, notes: [], warns: [] },
@@ -1805,7 +1806,7 @@ function mergeRestos(al, osm) {
     out[best.i] = {
       ...a, source: 'mix', osmType: o.osmType, osmId: o.osmId,
       website: a.website || o.website, phone: o.phone, hours: o.hours, cuisineTxt: o.cuisineTxt,
-      cuisines: [...new Set([...o.cuisines, ...a.cuisines])], veg: o.veg, vegan: o.vegan,
+      cuisines: [...new Set([...o.cuisines, ...a.cuisines])], veg: o.veg || a.veg, vegan: o.vegan || a.vegan,
       terrace: o.terrace, takeaway: o.takeaway, osmWheel: o.osmWheel, wheelNote: o.wheelNote,
       level: a.level === 'inconnu' ? o.level : a.level,
       a11y: { ...a.a11y, wc: a.a11y.wc ?? o.a11y.wc },
@@ -1960,7 +1961,8 @@ function filteredRestos() {
   if (f.has('parking')) list = list.filter((r) => r.a11y?.parking === 'oui');
   if (f.has('verified')) list = list.filter((r) => r.source !== 'osm' || trustOf(r) === 'communaute');
   if (f.has('terrace')) list = list.filter((r) => r.terrace);
-  if (f.has('veg')) list = list.filter((r) => r.veg);
+  if (f.has('veg')) list = list.filter((r) => r.veg || r.vegan);
+  if (f.has('vegan')) list = list.filter((r) => r.vegan);
   if (state.rCuisine !== 'all') list = list.filter((r) => r.cuisines?.includes(state.rCuisine));
   const q = norm(state.rQuery);
   if (q) list = list.filter((r) => norm(`${r.title} ${r.cuisineTxt || ''} ${r.address || ''}`).includes(q));
@@ -1990,7 +1992,8 @@ function restoBadges(r, { inSheet = false } = {}) {
   if (a.parking === 'oui') b.push('<span class="badge ok"><span aria-hidden="true">🅿️</span> Parking PMR</span>');
   if (a.th) b.push('<span class="badge trust-community"><span aria-hidden="true">🏷</span> Tourisme &amp; Handicap</span>');
   if (r.terrace) b.push('<span class="badge info"><span aria-hidden="true">🌤</span> Terrasse</span>');
-  if (r.veg) b.push(`<span class="badge info"><span aria-hidden="true">🌱</span> ${r.vegan ? 'Vegan' : 'Végétarien'}</span>`);
+  if (r.vegan) b.push('<span class="badge info"><span aria-hidden="true">🥦</span> Végétalien</span>');
+  else if (r.veg) b.push('<span class="badge info"><span aria-hidden="true">🌱</span> Végétarien</span>');
   if (trustOf(r) === 'communaute') b.push('<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil</span>');
   else if (r.source !== 'osm') b.push('<span class="badge trust-community"><span aria-hidden="true">🏛</span> acceslibre</span>');
   else if (inSheet) b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>');
