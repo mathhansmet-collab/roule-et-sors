@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=35">
+  <link rel="stylesheet" href="style.css?v=36">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -625,6 +625,17 @@
       <h2 id="gps-ask-title" class="ask-title">Voulez-vous lancer l'itinéraire vers <span id="gps-ask-name" class="accent"></span> dans GPS PMR ?</h2>
       <p id="gps-ask-addr" class="help" hidden></p>
       <p id="gps-ask-parking" class="help" hidden></p>
+      <fieldset class="ga-from">
+        <legend>Point de départ</legend>
+        <label class="ga-opt"><input type="radio" name="ga-from" id="ga-from-gps" value="gps" checked> 📍 Ma position actuelle (suivi en direct)</label>
+        <label class="ga-opt"><input type="radio" name="ga-from" id="ga-from-addr" value="addr"> 🏠 Une autre adresse</label>
+        <div id="ga-addr-wrap" class="field" hidden>
+          <label for="ga-addr" class="label">Adresse de départ</label>
+          <input id="ga-addr" class="input" list="ga-addr-list" autocomplete="street-address" placeholder="Ex : 12 rue Lenepveu, Angers" aria-describedby="ga-addr-err">
+          <datalist id="ga-addr-list"></datalist>
+          <p id="ga-addr-err" class="form-errors" role="alert" hidden>Saisissez une adresse de départ (rue et ville).</p>
+        </div>
+      </fieldset>
       <label class="ask-profile" for="gps-ask-profile">Mon fauteuil
         <select id="gps-ask-profile" class="input-sm">
           <option value="all">Réglages de GPS PMR</option>
@@ -643,6 +654,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=35" type="module"></script>
+  <script src="app.js?v=36" type="module"></script>
 </body>
 </html>

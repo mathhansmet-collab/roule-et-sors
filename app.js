@@ -83,7 +83,7 @@ const GPS_PROFILES = { manuel: 'manual', assist: 'assist', elec: 'electric' };
 const userProfile = () => GPS_PROFILES[state.equip] || '';
 
 // URL riche : ?lat=…&lon=…&name=…&addr=…&profile=manual|assist|electric&parking=LAT,LON|libellé
-function gpsUrl(lat, lon, name, addr, parking) {
+function gpsUrl(lat, lon, name, addr, parking, from = null) {
   const q = new URLSearchParams({
     lat: (+lat).toFixed(5),
     lon: (+lon).toFixed(5),
@@ -93,6 +93,9 @@ function gpsUrl(lat, lon, name, addr, parking) {
   const profile = userProfile();
   if (profile) q.set('profile', profile);
   if (parking) q.set('parking', String(parking).slice(0, 160));
+  // Point de départ : « gps » (position en direct, défaut de GPS PMR) ou « lat,lon|libellé » (adresse saisie)
+  if (from?.lat != null) q.set('from', `${(+from.lat).toFixed(5)},${(+from.lon).toFixed(5)}|${String(from.label || 'Départ').slice(0, 80)}`);
+  else if (from === 'gps') q.set('from', 'gps');
   const sep = GPS_PMR_URL.includes('?') ? '&' : '?';
   return `${GPS_PMR_URL}${sep}${q.toString()}`;
 }
@@ -2543,6 +2546,36 @@ function practicalHtml(r) {
       ${phone ? `<a class="btn btn-primary btn-block resto-call" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 Appeler pour réserver une table PMR · ${esc(phone)}</a>` : ''}`;
 }
 
+/* ---- « Prolonger la sortie à proximité » : sorties et balades accessibles à moins de 1 km ---- */
+const WALK_OK = ['manuel', 'assist', 'elec'];
+function nearbyHtml(r) {
+  const now = new Date(), soon = new Date(Date.now() + 14 * 864e5);
+  const near = (it) => { const d = destFor(it); return d.ok ? metres(r, { lat: +d.lat, lon: +d.lon }) : Infinity; };
+  const events = state.events
+    .filter((e) => (e.end || e.start) >= now && e.start <= soon && !e.cancelled && eventAccessible(e))
+    .map((e) => ({ it: e, d: near(e) })).filter((x) => x.d <= 1000).sort((a, b) => a.it.start - b.it.start);
+  const walks = allWalks().filter((w) => WALK_OK.includes(w.level))
+    .map((w) => ({ it: w, d: near(w) })).filter((x) => x.d <= 1000).sort((a, b) => a.d - b.d);
+  // 1 sortie + 1 balade si possible, sinon 2 du même type
+  const picks = [events[0], walks[0]].filter(Boolean);
+  for (const x of [...events.slice(1), ...walks.slice(1)]) { if (picks.length >= 2) break; picks.push(x); }
+  const card = ({ it, d }) => {
+    const k = kindOf(it);
+    const meta = k === 'event' ? `${esc(fmtDay.format(it.start))}${it.venue ? ` · ${esc(it.venue)}` : ''}` : `${esc(it.distance)} km · ${esc(LEVELS[it.level]?.short || '')}`;
+    return `<li><a class="near-card" href="#${k}/${encodeURIComponent(it.id)}">
+      <span class="near-ico" aria-hidden="true">${k === 'event' ? '🎉' : '🌲'}</span>
+      <span><strong>${esc(it.title)}</strong><small>${meta} · à ${fmtDist(d)} (${esc(etaText(d))})</small></span></a></li>`;
+  };
+  const noWalks = state.trailsStatus === 'idle' ? '<a href="#balades">🌲 Voir les balades accessibles de la ville</a>' : '';
+  return `
+  <section class="sheet-section" aria-labelledby="near-h">
+    <h3 id="near-h">🚶 Prolonger la sortie à proximité</h3>
+    ${picks.length ? `<ul class="near-list">${picks.map(card).join('')}</ul>`
+      : `<p class="help">Aucune sortie ni balade accessible repérée à moins de 1 km pour les 15 prochains jours.</p>`}
+    ${noWalks ? `<p class="help">${noWalks}</p>` : ''}
+  </section>`;
+}
+
 /* ---- Micro-modale « J'ai testé sur place » ---- */
 let avisItem = null;
 function openAvis(item) {
@@ -2837,6 +2870,7 @@ function restoSheet(r) {
         ${osmEdit ? `<a class="btn btn-ghost" href="${esc(osmEdit)}" target="_blank" rel="noopener">🗺️ Corriger sur OSM<span class="sr-only"> (nouvel onglet)</span></a>` : ''}
       </div>
     </section>
+    ${nearbyHtml(r)}
   </div>`;
 }
 
@@ -3885,6 +3919,8 @@ function maybeAskGps(item) {
   pk.textContent = d.parking ? `🅿️ ${d.parking.split('|').pop()}${d.parking.includes('|') ? ' — repéré sur la carte de GPS PMR' : ''}` : '';
   pk.hidden = !d.parking;
   $('#gps-ask-profile').value = state.equip;
+  $('#ga-from-gps').checked = true; $('#ga-addr-wrap').hidden = true; $('#ga-addr-err').hidden = true;
+  $('#ga-addr').value = ls.get('rs:lastFrom', '');
   const ask = $('#gps-ask');
   if (!ask.open) ask.showModal();
   $('#gps-ask-yes').focus();
@@ -3903,10 +3939,57 @@ function refreshGpsLinks() {
   $$('#sheet a[data-gps]').forEach((a) => { a.href = gpsUrl(d.lat, d.lon, d.name, d.addr, d.parking); });
 }
 
-function gpsAskYes() {
+/* ---- Géocodage d'une adresse de départ (Géoplateforme IGN, base adresse nationale) ---- */
+async function geocodeAddress(q) {
+  try {
+    const j = await fetchJson(`https://data.geopf.fr/geocodage/search?${new URLSearchParams({ q, limit: '1' })}`, 8000);
+    const f = j.features?.[0];
+    if (!f || (f.properties?.score ?? 0) < 0.4) return null;
+    return { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], label: f.properties.label };
+  } catch { return null; }
+}
+let gaTimer, gaResolveTimer, gaResolved = { q: '', from: null };
+function resolveSoon(q) {
+  clearTimeout(gaResolveTimer);
+  gaResolveTimer = setTimeout(async () => { const from = await geocodeAddress(q); if ($('#ga-addr').value.trim() === q) gaResolved = { q, from }; }, 500);
+}
+function setupGpsFrom() {
+  const sync = () => {
+    const addr = $('#ga-from-addr').checked;
+    $('#ga-addr-wrap').hidden = !addr;
+    $('#ga-addr-err').hidden = true;
+    if (addr) { $('#ga-addr').focus(); const q = $('#ga-addr').value.trim(); if (q.length >= 4) resolveSoon(q); }
+  };
+  $$('input[name="ga-from"]').forEach((r) => r.addEventListener('change', sync));
+  $('#ga-addr').addEventListener('input', (e) => {
+    $('#ga-addr-err').hidden = true;
+    $('#ga-addr-err').textContent = 'Saisissez une adresse de départ (rue et ville).';
+    clearTimeout(gaTimer);
+    const q = e.target.value.trim();
+    if (q.length < 4) return;
+    resolveSoon(q);
+    gaTimer = setTimeout(async () => { // suggestions d'adresses (liste native, accessible au clavier)
+      try {
+        const j = await fetchJson(`https://data.geopf.fr/geocodage/completion/?${new URLSearchParams({ text: q, maximumResponses: '5', type: 'StreetAddress' })}`, 6000);
+        $('#ga-addr-list').innerHTML = (j.results || []).map((r) => `<option value="${esc(r.fulltext)}"></option>`).join('');
+      } catch { /* hors ligne : saisie libre */ }
+    }, 300);
+  });
+}
+
+async function gpsAskYes() {
   const d = gpsAskDest;
   if (!d) return;
-  const url = gpsUrl(d.lat, d.lon, d.name, d.addr, d.parking);
+  let from = 'gps';
+  if ($('#ga-from-addr')?.checked) {
+    const q = $('#ga-addr').value.trim();
+    if (q.length < 3) { $('#ga-addr-err').hidden = false; $('#ga-addr').focus(); return; }
+    // Adresse déjà géocodée pendant la saisie : ouverture immédiate (sinon le navigateur peut bloquer le nouvel onglet)
+    from = gaResolved.q === q ? gaResolved.from : await geocodeAddress(q);
+    if (!from) { $('#ga-addr-err').hidden = false; $('#ga-addr-err').textContent = 'Adresse introuvable : précisez la rue et la ville.'; $('#ga-addr').focus(); return; }
+    ls.set('rs:lastFrom', from.label);
+  }
+  const url = gpsUrl(d.lat, d.lon, d.name, d.addr, d.parking, from);
   $('#gps-ask').close();
   // (pas d'option « noopener » ici : avec elle, window.open renvoie toujours null et on ne saurait pas si l'onglet s'est ouvert)
   const w = window.open(url, '_blank');
@@ -4306,6 +4389,7 @@ function bind() {
     r.checked = r.value === state.equip;
     r.addEventListener('change', () => { setEquip(r.value); renderWalks(); });
   });
+  setupGpsFrom();
   $('#gps-ask-profile').addEventListener('change', (e) => { setEquip(e.target.value); renderWalks(); refreshGpsLinks(); });
   $('#view-list').addEventListener('click', () => setView('list'));
   $('#view-map').addEventListener('click', () => setView('map'));
