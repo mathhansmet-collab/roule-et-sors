@@ -680,3 +680,26 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
    le dock « Filtres » et l'en-tête en faisant défiler une carte, et captaient les appuis.
    Chaque carte devient son propre contexte d'empilement. */
 .map, .map-mini { position: relative; z-index: 0; isolation: isolate; }
+
+/* ===================== Filtres unifiés Sorties ===================== */
+.quick-filters { margin: 4px 0 8px; }
+.more-filters { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg-elev); }
+.more-filters > summary {
+  display: flex; align-items: center; gap: 8px; min-height: var(--tap); padding: 0 16px;
+  font-weight: 800; cursor: pointer; list-style: none; border-radius: 16px;
+}
+.more-filters > summary::-webkit-details-marker { display: none; }
+.more-filters > summary::after { content: '▾'; margin-left: auto; transition: transform .2s; }
+.more-filters[open] > summary::after { transform: rotate(180deg); }
+.more-filters > summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.more-body { padding: 4px 14px 14px; }
+.more-body .chips { flex-wrap: wrap; overflow: visible; }
+.fgroup { margin: 12px 0 6px; font-size: .78rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+#sf-reset { margin-top: 12px; }
+/* Filtres propres à une seule vue */
+#panel-sorties[data-sub="agenda"] [data-only="places"],
+#panel-sorties[data-sub="places"] [data-only="agenda"] { display: none; }
+/* Dans le tiroir mobile : le contenu est toujours déplié, sans résumé */
+.fsheet .more-filters { border: 0; background: transparent; }
+.fsheet .more-filters > summary { display: none; }
+.fsheet .more-filters > .more-body { display: block; padding: 0; }

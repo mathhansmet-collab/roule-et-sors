@@ -536,7 +536,10 @@ const state = {
   pAccess: false,
   pDay: (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; })(), // jour choisi dans « Bars & salles »
   pNight: false, // n'afficher que les lieux qui ont une soirée musicale ce jour-là
-  pStyles: new Set(), // styles musicaux choisis dans « Bars & salles » (vide = tous)
+  pStyles: null, // = state.styles (même Set) : un seul choix de styles pour Agenda et Bars & salles
+  pVerified: false,
+  // Filtres unifiés de l'onglet Sorties (voir applySortiesFilters)
+  sf: { when: 'all', date: null, access: false, verified: false, companion: false, fav: false },
   pFav: false,
   pView: 'list',
   placesMap: null,
@@ -547,6 +550,8 @@ const state = {
   map: null,
   miniMap: null,
 };
+
+state.pStyles = state.styles;
 
 const isDemoMode = () => !OPENAGENDA_API_KEY || !OPENAGENDA_AGENDA_UID;
 
@@ -632,6 +637,7 @@ function filteredEvents() {
   for (const f of state.filters) {
     if (f === 'tonight') list = list.filter((e) => sameDay(e.start, now) && e.start.getHours() >= 17);
     if (f === 'weekend') list = list.filter((e) => e.start <= wkEnd && (e.end || e.start) >= wkStart);
+    if (f === 'day') { const d0 = +state.pDay, d1 = d0 + 864e5; list = list.filter((e) => +e.start < d1 && +(e.end || e.start) >= d0); }
     if (f === 'companion') list = list.filter((e) => e.pmr?.companionFree === true);
     if (f === 'verified') list = list.filter((e) => trustOf(e) === 'communaute');
     if (f === 'venue') list = list.filter(eventAccessible);
@@ -1435,6 +1441,7 @@ function filteredPlaces() {
     list = list.filter((p) => [...ps.get(p.id).styles].some((s) => state.pStyles.has(s)));
   }
   if (state.pAccess) list = list.filter((p) => p.wheelchair === 'yes' || p.wheelchair === 'limited' || trustOf(p) === 'communaute');
+  if (state.pVerified) list = list.filter((p) => trustOf(p) === 'communaute');
   const nights = nightsOn(state.pDay);
   if (state.pNight) list = list.filter((p) => nights.has(p.id));
   return [...list].sort((a, b) =>
@@ -1599,6 +1606,8 @@ function setSub(sub) {
   $('#sub-places').setAttribute('aria-pressed', String(sub === 'places'));
   $('#agenda-view').hidden = sub !== 'agenda';
   $('#places-view').hidden = sub !== 'places';
+  $('#panel-sorties').dataset.sub = sub; // masque les filtres propres à l'autre vue (data-only)
+  updateMoreCount();
   if (sub === 'places' && state.placesStatus === 'idle') loadPlaces();
   if (sub === 'places' && state.pView === 'map') renderPlacesMap();
 }
@@ -2984,13 +2993,104 @@ function eventsAtPlaceHtml(p) {
 
 
 /* =====================================================================
+   FILTRES UNIFIÉS DE L'ONGLET SORTIES (Agenda + Bars & salles)
+   Un seul jeu de filtres (state.sf + state.styles + state.pcat) traduit vers les deux vues :
+   - Agenda : state.filters (tonight / weekend / day / venue / verified / companion / favorites)
+   - Bars & salles : state.pDay, pNight (une date choisie = lieux qui ont une soirée ce jour-là), pAccess, pVerified, pFav
+   ===================================================================== */
+function startOfDay(d = new Date()) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+function sfDay(sf) {
+  const t = startOfDay();
+  if (sf.when === 'tomorrow') { t.setDate(t.getDate() + 1); return t; }
+  if (sf.when === 'weekend') { t.setDate(t.getDate() + (6 - t.getDay() + 7) % 7); return t; } // samedi
+  if (sf.when === 'date' && sf.date) return startOfDay(sf.date);
+  return t;
+}
+
+function applySortiesFilters() {
+  const sf = state.sf;
+  const f = new Set();
+  if (sf.when === 'tonight') f.add('tonight');
+  if (sf.when === 'weekend') f.add('weekend');
+  if (sf.when === 'tomorrow' || sf.when === 'date') f.add('day');
+  if (sf.access) f.add('venue');
+  if (sf.verified) f.add('verified');
+  if (sf.companion) f.add('companion');
+  if (sf.fav) f.add('favorites');
+  state.filters = f;
+  state.pDay = sfDay(sf);
+  state.pNight = sf.when !== 'all';
+  state.pAccess = sf.access; state.pVerified = sf.verified; state.pFav = sf.fav;
+  syncSortiesUi();
+  renderEvents(); renderPlaces();
+  updateDock();
+}
+
+function syncSortiesUi() {
+  const sf = state.sf;
+  const press = (sel, on) => $$(sel).forEach((b) => b.setAttribute('aria-pressed', String(on(b))));
+  press('[data-sf]', (b) => (b.dataset.sf === 'tonight' ? sf.when === 'tonight' : Boolean(sf[b.dataset.sf])));
+  press('[data-when]', (b) => b.dataset.when === sf.when);
+  press('.chip[data-style]', (b) => (b.dataset.style === 'all' ? !state.styles.size : state.styles.has(b.dataset.style)));
+  press('.chip[data-pcat]', (b) => b.dataset.pcat === state.pcat);
+  const d = state.pDay;
+  $('#sf-date').value = sf.when === 'date' ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
+  updateMoreCount();
+}
+
+// Filtres actifs : total (dock mobile) et ceux rangés dans « Plus de filtres » (pastille du résumé)
+function sortiesFilterCount({ drawerOnly = false } = {}) {
+  const sf = state.sf, places = state.sub === 'places';
+  const quick = (sf.when === 'tonight') + sf.access + sf.verified;
+  const drawer = (sf.when !== 'all' && sf.when !== 'tonight') + state.styles.size + sf.fav
+    + (!places && sf.companion) + (places && state.pcat !== 'all');
+  return drawerOnly ? drawer : quick + drawer;
+}
+function updateMoreCount() {
+  const el = $('#more-count');
+  if (!el) return;
+  const n = sortiesFilterCount({ drawerOnly: true });
+  el.textContent = String(n); el.hidden = !n;
+}
+
+function setupSortiesFilters() {
+  const sf = state.sf;
+  $$('[data-sf]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.sf;
+    if (k === 'tonight') sf.when = sf.when === 'tonight' ? 'all' : 'tonight';
+    else sf[k] = !sf[k];
+    applySortiesFilters();
+  }));
+  $$('[data-when]').forEach((b) => b.addEventListener('click', () => { sf.when = b.dataset.when; applySortiesFilters(); }));
+  $('#sf-date').min = new Date().toISOString().slice(0, 10);
+  $('#sf-date').addEventListener('change', (e) => {
+    const [y, m, d] = e.target.value.split('-').map(Number);
+    if (y) { sf.when = 'date'; sf.date = new Date(y, m - 1, d); } else sf.when = 'all';
+    applySortiesFilters();
+  });
+  $$('.chip[data-style]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.style;
+    if (id === 'all') state.styles.clear();
+    else state.styles.has(id) ? state.styles.delete(id) : state.styles.add(id);
+    applySortiesFilters();
+  }));
+  $$('.chip[data-pcat]').forEach((b) => b.addEventListener('click', () => { state.pcat = b.dataset.pcat; applySortiesFilters(); }));
+  $('#sf-reset').addEventListener('click', () => {
+    Object.assign(sf, { when: 'all', date: null, access: false, verified: false, companion: false, fav: false });
+    state.styles.clear(); state.pcat = 'all';
+    applySortiesFilters();
+  });
+  syncSortiesUi();
+}
+
+/* =====================================================================
    14. ERGONOMIE « UNE MAIN » : tiroir de filtres qui monte du bas (mobile)
    Sur petit écran, les filtres de l'onglet courant quittent le haut de la page et s'ouvrent
    dans un tiroir à portée de pouce, via la barre « Filtres » posée au-dessus des onglets.
    Les éléments sont déplacés (pas copiés) : leurs écouteurs et leur état restent intacts.
    ===================================================================== */
 function activeFilterBox() {
-  if (!$('#panel-sorties').hidden) return $(`#panel-sorties [data-filters="${$('#places-view').hidden ? 'agenda' : 'places'}"]`);
+  if (!$('#panel-sorties').hidden) return $('#panel-sorties [data-filters="sorties"]');
   if (!$('#panel-balades').hidden) return $('#panel-balades [data-filters="balades"]');
   if (!$('#panel-restos').hidden) return $('#panel-restos [data-filters="restos"]');
   return null;
@@ -2999,8 +3099,7 @@ function activeFilterBox() {
 function activeFilterCount() {
   if (!$('#panel-balades').hidden) return (state.equip !== 'all') + state.walkFavOnly;
   if (!$('#panel-restos').hidden) return (state.rType !== 'all') + (state.rLevel !== 'all') + state.rFlags.size + (state.rCuisine !== 'all') + Boolean(state.rQuery);
-  if (!$('#panel-sorties').hidden && !$('#places-view').hidden) return (state.pcat !== 'all') + state.pStyles.size + state.pAccess + state.pFav + state.pNight;
-  return state.filters.size + state.styles.size;
+  return sortiesFilterCount();
 }
 
 function updateDock() {
@@ -3025,7 +3124,7 @@ function updateDock() {
 
 function setupFilterSheet() {
   const dlg = $('#fsheet'), body = $('#fsheet-body');
-  let moved = null, home = null;
+  let moved = null, home = null, wasOpen = null;
   const open = () => {
     const box = activeFilterBox();
     if (!box) return;
@@ -3033,11 +3132,15 @@ function setupFilterSheet() {
     box.before(home);
     body.append(box);
     moved = box;
+    if (box.tagName === 'DETAILS') { wasOpen = box.open; box.open = true; } // « Plus de filtres » toujours déplié dans le tiroir
     dlg.showModal();
     box.querySelector('button, input, select')?.focus();
   };
   dlg.addEventListener('close', () => {
-    if (moved && home) { home.replaceWith(moved); moved = null; home = null; }
+    if (moved && home) {
+      if (wasOpen !== null) { moved.open = wasOpen; wasOpen = null; }
+      home.replaceWith(moved); moved = null; home = null;
+    }
     updateDock();
     $('#dock-filters').focus();
   });
@@ -3410,64 +3513,11 @@ function bind() {
   // Sous-onglets Agenda / Bars & salles
   $('#sub-agenda').addEventListener('click', () => setSub('agenda'));
   $('#sub-places').addEventListener('click', () => setSub('places'));
-  $$('.chip[data-pcat]').forEach((chip) => chip.addEventListener('click', () => {
-    state.pcat = chip.dataset.pcat;
-    $$('.chip[data-pcat]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
-    renderPlaces();
-  }));
-  $$('.chip[data-pstyle]').forEach((chip) => chip.addEventListener('click', () => {
-    const id = chip.dataset.pstyle;
-    if (id === 'all') state.pStyles.clear();
-    else state.pStyles.has(id) ? state.pStyles.delete(id) : state.pStyles.add(id);
-    $$('.chip[data-pstyle]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.pstyle === 'all' ? !state.pStyles.size : state.pStyles.has(c.dataset.pstyle))));
-    renderPlaces();
-  }));
-  // Jour choisi : ce soir / demain / samedi / autre date
-  const syncDay = () => {
-    const t = new Date(); t.setHours(0, 0, 0, 0);
-    const diff = Math.round((state.pDay - t) / 864e5);
-    const sat = (6 - t.getDay() + 7) % 7;
-    $$('[data-pday]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.pday === diff || (b.dataset.pday === 'sat' && diff === sat))));
-    const iso = `${state.pDay.getFullYear()}-${String(state.pDay.getMonth() + 1).padStart(2, '0')}-${String(state.pDay.getDate()).padStart(2, '0')}`;
-    $('#p-date').value = iso;
-    $('#p-night').textContent = `🎶 Seulement les lieux avec une soirée ${dayLabel(state.pDay)}`;
-    renderPlaces();
-  };
-  $$('[data-pday]').forEach((b) => b.addEventListener('click', () => {
-    const d = new Date(); d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() + (b.dataset.pday === 'sat' ? (6 - d.getDay() + 7) % 7 : +b.dataset.pday));
-    state.pDay = d; syncDay();
-  }));
-  $('#p-date').min = new Date().toISOString().slice(0, 10);
-  $('#p-date').addEventListener('change', (e) => {
-    const [y, m, d] = e.target.value.split('-').map(Number);
-    if (y) { state.pDay = new Date(y, m - 1, d); syncDay(); }
-  });
-  $('#p-night').addEventListener('click', (e) => { state.pNight = !state.pNight; e.currentTarget.setAttribute('aria-pressed', String(state.pNight)); renderPlaces(); });
-  syncDay();
-  $('#p-access').addEventListener('click', (e) => { state.pAccess = !state.pAccess; e.currentTarget.setAttribute('aria-pressed', String(state.pAccess)); renderPlaces(); });
-  $('#p-fav').addEventListener('click', (e) => { state.pFav = !state.pFav; e.currentTarget.setAttribute('aria-pressed', String(state.pFav)); renderPlaces(); });
+  setupSortiesFilters();
   $('#pview-list').addEventListener('click', () => setPlacesView('list'));
   $('#pview-map').addEventListener('click', () => setPlacesView('map'));
 
-  // Styles musicaux (choix multiple ; « Tous styles » remet à zéro)
-  $$('.chip[data-style]').forEach((chip) => chip.addEventListener('click', () => {
-    const id = chip.dataset.style;
-    if (id === 'all') state.styles.clear();
-    else state.styles.has(id) ? state.styles.delete(id) : state.styles.add(id);
-    $$('.chip[data-style]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.style === 'all' ? !state.styles.size : state.styles.has(c.dataset.style))));
-    renderEvents();
-  }));
   setupCityAutocomplete();
-
-  // Filtres sorties
-  $$('.chip[data-filter]').forEach((chip) => chip.addEventListener('click', () => {
-    const f = chip.dataset.filter;
-    const on = !state.filters.has(f);
-    on ? state.filters.add(f) : state.filters.delete(f);
-    chip.setAttribute('aria-pressed', String(on));
-    renderEvents();
-  }));
 
   // Balades
   $$('input[name="equip"]').forEach((r) => r.addEventListener('change', () => { state.equip = r.value; renderWalks(); }));

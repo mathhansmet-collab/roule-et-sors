@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=25">
+  <link rel="stylesheet" href="style.css?v=26">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -48,7 +48,7 @@
   <main id="main" tabindex="-1">
 
     <!-- ============ ONGLET 1 : SORTIES ============ -->
-    <section id="panel-sorties" class="panel" role="tabpanel" aria-labelledby="tab-sorties">
+    <section id="panel-sorties" class="panel" role="tabpanel" aria-labelledby="tab-sorties" data-sub="agenda">
       <div class="panel-head">
         <p class="kicker">Sorties &amp; événements</p>
         <h1 class="title">Ça se passe à <span id="city-label" class="accent">Angers</span></h1>
@@ -72,31 +72,57 @@
         <button type="button" id="sub-places" aria-pressed="false">🍻 Bars &amp; salles</button>
       </div>
 
+      <!-- Filtres unifiés Agenda + Bars & salles : 3 pilules rapides + tiroir « Plus de filtres » -->
+      <div class="chips quick-filters" role="group" aria-label="Filtres rapides">
+        <button type="button" class="chip" data-sf="tonight" aria-pressed="false">🌙 Ce soir</button>
+        <button type="button" class="chip" data-sf="access" aria-pressed="false">♿ Accessible</button>
+        <button type="button" class="chip" data-sf="verified" aria-pressed="false">🏅 Vérifié</button>
+      </div>
+      <details class="more-filters filters" data-filters="sorties" id="more-filters">
+        <summary>⚙ Plus de filtres <span id="more-count" class="dock-count" hidden></span></summary>
+        <div class="more-body">
+          <p class="fgroup">Quand ?</p>
+          <div class="chips" role="group" aria-label="Date">
+            <button type="button" class="chip" data-when="all" aria-pressed="true">Toutes dates</button>
+            <button type="button" class="chip" data-when="tonight" aria-pressed="false">🌙 Ce soir</button>
+            <button type="button" class="chip" data-when="tomorrow" aria-pressed="false">Demain</button>
+            <button type="button" class="chip" data-when="weekend" aria-pressed="false">🎉 Ce week-end</button>
+            <label class="date-pick"><span class="sr-only">Choisir une date précise</span>📅 <input type="date" id="sf-date"></label>
+          </div>
+          <p class="fgroup">Style de musique</p>
+          <div class="chips" role="group" aria-label="Styles de musique">
+          <button type="button" class="chip" data-style="all" aria-pressed="true">🎵 Tous styles</button>
+          <button type="button" class="chip" data-style="rock" aria-pressed="false">🎸 Rock / Indie</button>
+          <button type="button" class="chip" data-style="electro" aria-pressed="false">🎛 Électro / Techno</button>
+          <button type="button" class="chip" data-style="rap" aria-pressed="false">🎤 Rap / Hip-Hop</button>
+          <button type="button" class="chip" data-style="pop" aria-pressed="false">🎶 Pop / Variété</button>
+          <button type="button" class="chip" data-style="jazz" aria-pressed="false">🎷 Jazz / Blues</button>
+          <button type="button" class="chip" data-style="classique" aria-pressed="false">🎻 Classique</button>
+          <button type="button" class="chip" data-style="reggae" aria-pressed="false">🌴 Reggae / Dub</button>
+          <button type="button" class="chip" data-style="metal" aria-pressed="false">🤘 Métal</button>
+          </div>
+          <p class="help" data-only="places">Style des lieux déduit des concerts à l'agenda, d'OpenStreetMap et du type de lieu : connu pour une partie des bars seulement.</p>
+          <div data-only="places">
+            <p class="fgroup">Type de lieu</p>
+            <div class="chips" role="group" aria-label="Type de lieu">
+              <button type="button" class="chip" data-pcat="all" aria-pressed="true">Tous</button>
+              <button type="button" class="chip" data-pcat="bar" aria-pressed="false">🍻 Bars &amp; clubs</button>
+              <button type="button" class="chip" data-pcat="salle" aria-pressed="false">🎸 Salles &amp; concerts</button>
+              <button type="button" class="chip" data-pcat="expo" aria-pressed="false">🖼️ Expos &amp; musées</button>
+              <button type="button" class="chip" data-pcat="scene" aria-pressed="false">🎭 Théâtres &amp; cinés</button>
+            </div>
+          </div>
+          <p class="fgroup">Plus</p>
+          <div class="chips" role="group" aria-label="Autres filtres">
+            <button type="button" class="chip" data-sf="companion" data-only="agenda" aria-pressed="false">🤝 Gratuit accompagnant</button>
+            <button type="button" class="chip" data-sf="fav" aria-pressed="false">⭐ Favoris</button>
+          </div>
+          <button type="button" class="btn btn-ghost" id="sf-reset">↺ Effacer les filtres</button>
+        </div>
+      </details>
+
       <div id="agenda-view">
       <div id="source-banner" class="banner" role="note"></div>
-
-      <div class="filters" data-filters="agenda">
-      <div class="chips" role="group" aria-label="Filtres rapides">
-        <button type="button" class="chip" data-filter="venue" aria-pressed="false">♿ Lieu accessible</button>
-        <button type="button" class="chip" data-filter="tonight" aria-pressed="false">🌙 Ce soir</button>
-        <button type="button" class="chip" data-filter="weekend" aria-pressed="false">🎉 Ce week-end</button>
-        <button type="button" class="chip" data-filter="companion" aria-pressed="false">🤝 Gratuit accompagnant</button>
-        <button type="button" class="chip" data-filter="verified" aria-pressed="false">🏅 Vérifié en fauteuil</button>
-        <button type="button" class="chip" data-filter="favorites" aria-pressed="false">⭐ Favoris</button>
-      </div>
-
-      <div class="chips" role="group" aria-label="Styles de musique">
-        <button type="button" class="chip" data-style="all" aria-pressed="true">🎵 Tous styles</button>
-        <button type="button" class="chip" data-style="rock" aria-pressed="false">🎸 Rock / Indie</button>
-        <button type="button" class="chip" data-style="electro" aria-pressed="false">🎛 Électro / Techno</button>
-        <button type="button" class="chip" data-style="rap" aria-pressed="false">🎤 Rap / Hip-Hop</button>
-        <button type="button" class="chip" data-style="pop" aria-pressed="false">🎶 Pop / Variété</button>
-        <button type="button" class="chip" data-style="jazz" aria-pressed="false">🎷 Jazz / Blues</button>
-        <button type="button" class="chip" data-style="classique" aria-pressed="false">🎻 Classique</button>
-        <button type="button" class="chip" data-style="reggae" aria-pressed="false">🌴 Reggae / Dub</button>
-        <button type="button" class="chip" data-style="metal" aria-pressed="false">🤘 Métal</button>
-      </div>
-      </div>
 
       <p id="events-count" class="count" aria-live="polite"></p>
       <div id="events-list" class="grid" aria-busy="false"></div>
@@ -108,43 +134,11 @@
           <span aria-hidden="true">🗺️</span>
           <span>Bars, salles de concert, expos et théâtres d'après <strong>OpenStreetMap</strong>. L'accès fauteuil vient des contributeurs OSM : confirmez-le sur place avec ✅.</span>
         </div>
-        <div class="filters" data-filters="places">
-        <div class="day-pick" role="group" aria-label="Jour de sortie">
-          <button type="button" class="chip" data-pday="0" aria-pressed="true">🌙 Ce soir</button>
-          <button type="button" class="chip" data-pday="1" aria-pressed="false">Demain</button>
-          <button type="button" class="chip" data-pday="sat" aria-pressed="false">Samedi</button>
-          <label class="date-pick"><span class="sr-only">Choisir une autre date</span>📅 <input type="date" id="p-date"></label>
-        </div>
-        <button type="button" class="chip chip-wide" id="p-night" aria-pressed="false">🎶 Seulement les lieux avec une soirée ce soir</button>
-        <div class="chips" role="group" aria-label="Type de lieu">
-          <button type="button" class="chip" data-pcat="all" aria-pressed="true">Tous</button>
-          <button type="button" class="chip" data-pcat="bar" aria-pressed="false">🍻 Bars &amp; clubs</button>
-          <button type="button" class="chip" data-pcat="salle" aria-pressed="false">🎸 Salles &amp; concerts</button>
-          <button type="button" class="chip" data-pcat="expo" aria-pressed="false">🖼️ Expos &amp; musées</button>
-          <button type="button" class="chip" data-pcat="scene" aria-pressed="false">🎭 Théâtres &amp; cinés</button>
-        </div>
-        <div class="chips" role="group" aria-label="Style de musique des lieux">
-          <button type="button" class="chip" data-pstyle="all" aria-pressed="true">🎵 Tous styles</button>
-          <button type="button" class="chip" data-pstyle="rock" aria-pressed="false">🎸 Rock / Indie</button>
-          <button type="button" class="chip" data-pstyle="electro" aria-pressed="false">🎛 Électro / Techno</button>
-          <button type="button" class="chip" data-pstyle="rap" aria-pressed="false">🎤 Rap / Hip-Hop</button>
-          <button type="button" class="chip" data-pstyle="pop" aria-pressed="false">🎶 Pop / Variété</button>
-          <button type="button" class="chip" data-pstyle="jazz" aria-pressed="false">🎷 Jazz / Blues</button>
-          <button type="button" class="chip" data-pstyle="classique" aria-pressed="false">🎻 Classique</button>
-          <button type="button" class="chip" data-pstyle="reggae" aria-pressed="false">🌴 Reggae / Dub</button>
-          <button type="button" class="chip" data-pstyle="metal" aria-pressed="false">🤘 Métal</button>
-        </div>
-        <p class="help">Style déduit des concerts à l'agenda, d'OpenStreetMap et du type de lieu : il n'est connu que pour une partie des bars.</p>
         <div class="toolbar">
           <div class="segmented view-toggle" role="group" aria-label="Affichage des lieux">
             <button type="button" id="pview-list" aria-pressed="true">☰ Liste</button>
             <button type="button" id="pview-map" aria-pressed="false">🗺️ Carte</button>
           </div>
-          <div class="chips">
-            <button type="button" class="chip" id="p-access" aria-pressed="false">♿ Accessibles</button>
-            <button type="button" class="chip" id="p-fav" aria-pressed="false">⭐ Favoris</button>
-          </div>
-        </div>
         </div>
         <p id="places-count" class="count" aria-live="polite"></p>
         <div id="places-list" class="grid"></div>
@@ -479,6 +473,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=25" type="module"></script>
+  <script src="app.js?v=26" type="module"></script>
 </body>
 </html>
