@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=32">
+  <link rel="stylesheet" href="style.css?v=33">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -200,13 +200,30 @@
         <h1 class="title">Bien manger, <span class="accent">sans marche</span></h1>
       </div>
 
+      <!-- Mode « Autour de moi » en 1 clic : position + accessible + WC adapté + tri par proximité -->
+      <div class="urgent-box">
+        <button type="button" class="btn btn-urgent" id="r-urgent" aria-pressed="false" aria-describedby="r-urgent-help">
+          <span class="urgent-ico" aria-hidden="true">📍</span>
+          <span><strong>Autour de moi, maintenant</strong><small id="r-urgent-help">♿ Accessible + 🚻 WC adapté, du plus proche au plus loin</small></span>
+        </button>
+        <label class="urgent-profile" for="r-profile">Mon fauteuil
+          <select id="r-profile" class="input-sm">
+            <option value="all">Non précisé (4 km/h)</option>
+            <option value="manuel">♿ Manuel (~4 km/h)</option>
+            <option value="assist">🦾 3e roue (~7 km/h)</option>
+            <option value="elec">⚡ Électrique (~6 km/h)</option>
+          </select>
+        </label>
+        <p id="r-urgent-status" class="urgent-status" role="status" aria-live="polite" hidden></p>
+      </div>
+
       <div class="trails-where">
         <span>📍 Autour de <strong id="restos-where">Angers</strong></span>
         <label for="r-radius" class="sr-only">Rayon de recherche</label>
         <select id="r-radius" class="input-sm">
           <option value="1">1 km</option><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option>
         </select>
-        <button type="button" class="btn btn-ghost" id="r-near" aria-pressed="false">📍 Autour de moi</button>
+        <button type="button" class="btn btn-ghost" id="r-near" aria-pressed="false">🎯 Centrer sur ma position</button>
       </div>
       <div class="banner" role="note">
         <span aria-hidden="true">🏛</span>
@@ -561,6 +578,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=32" type="module"></script>
+  <script src="app.js?v=33" type="module"></script>
 </body>
 </html>

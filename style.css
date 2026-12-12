@@ -767,3 +767,21 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 .avis-comments li { margin-bottom: 4px; }
 .avis-comments small { color: var(--text-dim); }
 .avis-dlg input[type="number"], .avis-dlg textarea { min-height: var(--tap); font-size: 1rem; }
+
+/* ===================== Mode « Autour de moi » ===================== */
+.urgent-box { display: grid; gap: 10px; margin: 0 0 14px; }
+.btn-urgent {
+  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 12px 18px; text-align: left;
+  border-radius: 20px; border: 2px solid var(--accent); background: var(--accent); color: #0b0b10; font-size: 1.1rem;
+}
+.btn-urgent strong { display: block; font-size: 1.12rem; }
+.btn-urgent small { display: block; font-weight: 600; font-size: .88rem; opacity: .85; }
+.btn-urgent .urgent-ico { font-size: 1.8rem; }
+.btn-urgent[aria-pressed="true"] { background: transparent; color: var(--accent); }
+.btn-urgent:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+[data-theme="light"] .btn-urgent[aria-pressed="true"], [data-theme="sun"] .btn-urgent[aria-pressed="true"] { color: #2d3a00; border-color: #2d3a00; }
+.urgent-profile { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 700; }
+.urgent-profile select { min-height: var(--tap); flex: 1 1 auto; max-width: 300px; }
+.urgent-status { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--bg-elev); border: 1px solid var(--line); font-weight: 600; }
+.card-eta { margin: 2px 0 4px; font-size: .95rem; color: var(--accent); }
+[data-theme="light"] .card-eta, [data-theme="sun"] .card-eta { color: #2d3a00; }

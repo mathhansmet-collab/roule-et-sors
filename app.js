@@ -871,7 +871,7 @@ async function setCity(city) {
   ls.set('rs:city', state.city);
   state.places = []; state.placesStatus = 'idle';
   state.trails = []; state.trailsStatus = 'idle';
-  state.restos = []; state.restosStatus = 'idle'; state.rCenter = null; $('#r-near')?.setAttribute('aria-pressed', 'false');
+  state.restos = []; state.restosStatus = 'idle'; state.rCenter = null; state.rUrgent = false; urgentPrev = null; $('#r-urgent') && setUrgentUi(false); $('#r-near')?.setAttribute('aria-pressed', 'false');
   if (!$('#panel-balades').hidden) loadTrails();
   if (!$('#panel-restos').hidden) loadRestos();
   if (state.sub === 'places') loadPlaces();
@@ -2115,6 +2115,7 @@ async function loadRestos(force = false) {
 
 /* ---- Filtres, tri, rendu ---- */
 function restoDistance(r) { return state.rOrigin ? metres(state.rOrigin, r) : 0; }
+const validPhone = (p) => (p && /^[+\d][\d\s.()-]{5,}$/.test(p) ? p : '');
 const fmtDist = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
 
 function filteredRestos() {
@@ -2232,12 +2233,14 @@ function restoCard(r) {
   const cuis = (r.cuisines || []).map((id) => CUISINES.find((c) => c.id === id)?.label).filter(Boolean)[0];
   const entry = restoEntryLine(r);
   const warns = r.a11y?.warns || [];
+  const phone = validPhone(r.phone);
   return `
-  <div class="place-wrap">
+  <div class="place-wrap${phone ? ' has-actions' : ''}">
   <a class="card card-place" href="#resto/${encodeURIComponent(r.id)}">
     <div class="place-ico" style="--g1:${t.g[0]};--g2:${t.g[1]}" aria-hidden="true">${t.emoji}</div>
     <div class="card-body">
-      <p class="card-cat">${esc(t.label)}${cuis ? ` · ${esc(cuis.replace(/^\S+\s/, ''))}` : ''}${d ? ` · ${fmtDist(d)}` : ''}${Favs.has(r.id) ? ' · ⭐' : ''}</p>
+      <p class="card-cat">${esc(t.label)}${cuis ? ` · ${esc(cuis.replace(/^\S+\s/, ''))}` : ''}${d && !state.rCenter ? ` · ${fmtDist(d)}` : ''}${Favs.has(r.id) ? ' · ⭐' : ''}</p>
+      ${d && state.rCenter ? `<p class="card-eta">🧭 <strong>${esc(etaText(d))}</strong> · ${fmtDist(d)}</p>` : ''}
       <h2 class="card-title">${esc(r.title)}</h2>
       ${r.address ? `<p class="card-meta">📍 ${esc(r.address)}</p>` : ''}
       ${entry ? `<p class="card-meta resto-entry">♿ ${esc(capitalize(entry))}</p>` : ''}
@@ -2245,6 +2248,9 @@ function restoCard(r) {
       <ul class="badges" aria-label="Accessibilité">${restoBadges(r)}</ul>
     </div>
   </a>
+  ${phone ? `<div class="place-actions">
+    <a class="btn btn-ghost btn-block" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 Appeler<span class="sr-only"> ${esc(r.title)}</span> · ${esc(phone)}</a>
+  </div>` : ''}
   </div>`;
 }
 
@@ -2328,7 +2334,74 @@ function setRestosView(v) {
   if (v === 'map') renderRestosMap();
 }
 
+/* ---- Temps de roulage estimé selon le fauteuil (distance à vol d'oiseau × 1,3 pour les détours) ---- */
+const ROLL_KMH = { all: 4, manuel: 4, assist: 7, elec: 6 };
+const ROLL_LABEL = { all: 'en fauteuil', manuel: 'en fauteuil manuel', assist: 'en 3e roue', elec: 'en fauteuil électrique' };
+function rollMinutes(m) { return Math.max(1, Math.round((m * 1.3) / (ROLL_KMH[state.equip] * 1000 / 60))); }
+function etaText(m) {
+  const min = rollMinutes(m);
+  return `~${min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`} ${ROLL_LABEL[state.equip] || 'en fauteuil'}`;
+}
+
+/* ---- Mode « Autour de moi » en 1 clic ---- */
+let urgentPrev = null; // filtres d'avant, restaurés à la sortie du mode
+function syncRestoFilterUi() {
+  $$('.chip[data-rlevel]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.rlevel === state.rLevel)));
+  $$('.chip[data-rflag]').forEach((c) => c.setAttribute('aria-pressed', String(state.rFlags.has(c.dataset.rflag))));
+  $('#r-sort').value = state.rSort;
+  $('#r-radius').value = String(state.rRadius);
+  $('#r-near').setAttribute('aria-pressed', String(Boolean(state.rCenter)));
+  updateDock();
+}
+function setUrgentUi(on, msg = '') {
+  $('#r-urgent').setAttribute('aria-pressed', String(on));
+  $('#r-urgent').querySelector('strong').textContent = on ? 'Mode « Autour de moi » actif · quitter' : 'Autour de moi, maintenant';
+  const st = $('#r-urgent-status');
+  st.textContent = msg; st.hidden = !msg;
+}
+function restoUrgent() {
+  if (state.rUrgent) { // sortie : on remet les filtres d'avant
+    state.rUrgent = false;
+    if (urgentPrev) Object.assign(state, urgentPrev, { rFlags: new Set(urgentPrev.rFlags) });
+    urgentPrev = null;
+    syncRestoFilterUi(); setUrgentUi(false);
+    loadRestos();
+    return;
+  }
+  if (!navigator.geolocation) return setUrgentUi(false, '⚠️ Géolocalisation indisponible sur cet appareil.');
+  setUrgentUi(false, '📍 Recherche de votre position…');
+  navigator.geolocation.getCurrentPosition((pos) => {
+    urgentPrev = { rLevel: state.rLevel, rFlags: [...state.rFlags], rSort: state.rSort, rCenter: state.rCenter, rRadius: state.rRadius };
+    state.rUrgent = true;
+    state.rCenter = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+    state.rLevel = 'ok';
+    state.rFlags = new Set(['wc']);
+    state.rSort = 'dist';
+    syncRestoFilterUi();
+    setUrgentUi(true, '🔎 Recherche des lieux accessibles avec WC adapté autour de vous…');
+    loadRestos().then(() => urgentReport(true));
+  }, (err) => setUrgentUi(false, err.code === 1
+    ? '⚠️ Position refusée : autorisez la localisation pour ce site dans les réglages du navigateur.'
+    : '⚠️ Position introuvable pour le moment. Réessayez dans un endroit plus dégagé.'),
+  { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+}
+// Résumé vocalisé ; élargit une fois à 5 km si moins de 3 résultats
+function urgentReport(canWiden) {
+  if (!state.rUrgent) return;
+  const list = filteredRestos();
+  if (list.length < 3 && canWiden && state.rRadius < 5) {
+    state.rRadius = 5; $('#r-radius').value = '5';
+    setUrgentUi(true, `Peu de résultats tout près : recherche élargie à 5 km…`);
+    loadRestos().then(() => urgentReport(false));
+    return;
+  }
+  if (!list.length) return setUrgentUi(true, '😕 Aucun lieu accessible avec WC adapté connu autour de vous. Essayez « ♿ + accès partiel » ou retirez « 🚻 WC adapté » dans les filtres.');
+  const first = list[0], d = restoDistance(first);
+  setUrgentUi(true, `✅ ${list.length} lieu${list.length > 1 ? 'x' : ''} accessible${list.length > 1 ? 's' : ''} avec WC adapté. Le plus proche : ${first.title}, à ${fmtDist(d)} (${etaText(d)}).`);
+}
+
 function restoNear() {
+  if (state.rUrgent) return restoUrgent();
   if (state.rCenter) { state.rCenter = null; $('#r-near').setAttribute('aria-pressed', 'false'); loadRestos(); return; }
   if (!navigator.geolocation) return toast('Géolocalisation indisponible');
   toast('📍 Recherche de votre position…');
@@ -2457,7 +2530,7 @@ function restoSheet(r) {
   const entryBadge = a.entry === 'partiel' || (!a.entry && r.level === 'partiel') ? '<span class="badge warn">⚠️ Partielle</span>'
     : tri(a.entry || (r.level === 'ok' ? 'oui' : r.level === 'non' ? 'non' : null));
   const osmEdit = r.osmType ? `https://www.openstreetmap.org/edit?${r.osmType}=${r.osmId}` : '';
-  const phone = r.phone && /^[+\d][\d\s.()-]{5,}$/.test(r.phone) ? r.phone : '';
+  const phone = validPhone(r.phone);
   const extras = [
     a.call ? '🔔 Sonnette ou dispositif d\'appel à l\'entrée' : '',
     a.help ? '🙋 Aide du personnel possible à l\'entrée' : '',
@@ -2472,12 +2545,13 @@ function restoSheet(r) {
     <p class="kicker">${t.emoji} ${esc(t.label)}${r.cuisineTxt ? ` · ${esc(r.cuisineTxt)}` : ''}</p>
     <h2 class="sheet-title" id="sheet-title" tabindex="-1">${esc(r.title)}</h2>
     ${r.address ? `<p class="sheet-meta">📍 ${esc(r.address)}, ${esc(r.city)}${d ? ` · ${fmtDist(d)}` : ''}</p>` : ''}
+    ${d && state.rCenter ? `<p class="sheet-meta">🧭 <strong>${esc(etaText(d))}</strong> depuis votre position</p>` : ''}
     ${r.hours ? `<p class="sheet-meta">🕒 ${esc(r.hours)}</p>` : ''}
     <ul class="badges">${restoBadges(r, { inSheet: true })}</ul>
 
     ${actionsHtml(r)}
     ${phone || r.website ? `<div class="actions-row resto-contact">
-      ${phone ? `<a class="btn btn-ghost" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 Appeler pour réserver</a>` : ''}
+      ${phone ? `<a class="btn btn-ghost" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 Appeler · ${esc(phone)}</a>` : ''}
       ${r.website ? `<a class="btn btn-ghost" href="${esc(r.website)}" target="_blank" rel="noopener noreferrer">🌐 Site · menu · réservation<span class="sr-only"> (nouvel onglet)</span></a>` : ''}
     </div>` : ''}
 
@@ -3558,6 +3632,7 @@ function setEquip(v) {
   state.equip = v; ls.set('rs:equip', v);
   $$('input[name="equip"]').forEach((r) => { r.checked = r.value === v; });
   if ($('#gps-ask-profile')) $('#gps-ask-profile').value = v;
+  if ($('#r-profile')) $('#r-profile').value = v;
 }
 // Le bouton GPS de la fiche ouverte suit le profil choisi
 function refreshGpsLinks() {
@@ -3930,6 +4005,9 @@ function bind() {
   let rTimer;
   $('#r-search').addEventListener('input', (e) => { clearTimeout(rTimer); rTimer = setTimeout(() => { state.rQuery = e.target.value; renderRestos(); }, 250); });
   $('#r-near').addEventListener('click', restoNear);
+  $('#r-urgent').addEventListener('click', restoUrgent);
+  $('#r-profile').value = state.equip;
+  $('#r-profile').addEventListener('change', (e) => { setEquip(e.target.value); renderWalks(); renderRestos(); if (state.rUrgent) urgentReport(false); });
   $('#rview-list').addEventListener('click', () => setRestosView('list'));
   $('#rview-map').addEventListener('click', () => setRestosView('map'));
 
