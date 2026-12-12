@@ -57,7 +57,7 @@ const DEFAULT_CITY = 'Angers';
 
 // Votre application « GPS PMR — France » (chemin relatif : même site GitHub Pages,
 // https://mathhansmet-collab.github.io/GPS_PMR/ — l'appli s'ouvre dans un nouvel onglet).
-const GPS_PMR_URL = '../GPS_PMR/';
+const GPS_PMR_URL = 'https://mathhansmet-collab.github.io/GPS_PMR/'; // absolu : fonctionne aussi depuis l'appli installée
 
 // Supabase (optionnel) : laisser vide = tout est stocké localement (localStorage).
 // Pour activer le partage global : exécuter supabase.sql dans votre projet, puis renseigner :
@@ -78,15 +78,34 @@ const CONFIRMATIONS_FOR_COMMUNITY_BADGE = 1;
    SES réglages fauteuil. (L'ancien format ?i=LAT,LON&n=NOM reste compris.)
    5 décimales suffisent (~1 m) ; GPS PMR tronque le nom à 60 caractères.
    --------------------------------------------------------------------- */
-function gpsUrl(lat, lon, name, addr) {
+// Profil fauteuil actif (« Mon équipement », mémorisé) → paramètre profile de GPS PMR
+const GPS_PROFILES = { manuel: 'manual', assist: 'assist', elec: 'electric' };
+const userProfile = () => GPS_PROFILES[state.equip] || '';
+
+// URL riche : ?lat=…&lon=…&name=…&addr=…&profile=manual|assist|electric&parking=LAT,LON|libellé
+function gpsUrl(lat, lon, name, addr, parking) {
   const q = new URLSearchParams({
-    dest_lat: (+lat).toFixed(5),
-    dest_lon: (+lon).toFixed(5),
-    dest_name: String(name || 'Destination').slice(0, 80),
+    lat: (+lat).toFixed(5),
+    lon: (+lon).toFixed(5),
+    name: String(name || 'Destination').slice(0, 80),
   });
-  if (addr) q.set('dest_addr', String(addr).slice(0, 120));
+  if (addr) q.set('addr', String(addr).slice(0, 120));
+  const profile = userProfile();
+  if (profile) q.set('profile', profile);
+  if (parking) q.set('parking', String(parking).slice(0, 160));
   const sep = GPS_PMR_URL.includes('?') ? '&' : '?';
   return `${GPS_PMR_URL}${sep}${q.toString()}`;
+}
+
+// Parking PMR renseigné sur la fiche : « lat,lon|libellé » si on a sa position, sinon le libellé seul
+function parkingFor(item, k) {
+  if (k === 'walk') {
+    const p = item.parking || {};
+    if (Number.isFinite(+p.lat) && Number.isFinite(+p.lon) && p.lat !== null) return `${(+p.lat).toFixed(5)},${(+p.lon).toFixed(5)}|${p.label || 'Parking PMR'}`;
+    return p.label && !/non renseign/i.test(p.label) ? p.label : '';
+  }
+  if (k === 'resto') return item.a11y?.parking === 'oui' ? 'Parking PMR sur place (acceslibre)' : '';
+  return item.parking?.label || '';
 }
 
 // Destination GPS d'une fiche (événement, lieu ou balade) : coordonnées, nom affiché, adresse.
@@ -99,7 +118,7 @@ function destFor(item) {
   if (k === 'walk') { name = `Départ : ${item.title}`; addr = item.city || ''; }
   else if (k === 'place') { name = item.title; addr = [item.address, item.city].filter(Boolean).join(', '); }
   else { name = item.venue || item.title; addr = [item.address, item.city].filter(Boolean).join(', '); }
-  return { ok, lat, lon, name: name || 'Destination', addr };
+  return { ok, lat, lon, name: name || 'Destination', addr, parking: parkingFor(item, k) };
 }
 
 /* ---------------------------------------------------------------------
@@ -523,7 +542,7 @@ const state = {
   userItems: [],
   confirmations: {},
   filters: new Set(),
-  equip: 'all',
+  equip: ls.get('rs:equip', 'all'), // « Mon équipement » : filtre des balades + profil transmis à GPS PMR
   obstacles: [],
   trails: [], trailsStatus: 'idle', trailsRadius: ls.get('rs:trailsRadius', 10),
   walkFavOnly: false,
@@ -2194,7 +2213,7 @@ function actionsHtml(item) {
   return `
   <div class="actions">
     ${d.ok
-      ? `<a class="btn btn-gps" href="${esc(gpsUrl(d.lat, d.lon, d.name, d.addr))}" target="_blank" rel="noopener">🧭 Y aller avec GPS PMR<span class="sr-only"> (nouvel onglet)</span></a>`
+      ? `<a class="btn btn-gps" href="${esc(gpsUrl(d.lat, d.lon, d.name, d.addr, d.parking))}" target="_blank" rel="noopener" data-gps>🧭 Y aller avec GPS PMR<span class="sr-only"> (nouvel onglet)</span></a>`
       : `<p class="help">Position inconnue : impossible de lancer le guidage GPS PMR.</p>`}
     <div class="actions-row">
       <button type="button" class="btn btn-ghost" data-act="share">📤 Partager</button>
@@ -3184,15 +3203,31 @@ function maybeAskGps(item) {
   const addr = $('#gps-ask-addr');
   addr.textContent = d.addr && d.addr !== d.name ? `📍 ${d.addr}` : '';
   addr.hidden = !addr.textContent;
+  const pk = $('#gps-ask-parking');
+  pk.textContent = d.parking ? `🅿️ ${d.parking.split('|').pop()}${d.parking.includes('|') ? ' — repéré sur la carte de GPS PMR' : ''}` : '';
+  pk.hidden = !d.parking;
+  $('#gps-ask-profile').value = state.equip;
   const ask = $('#gps-ask');
   if (!ask.open) ask.showModal();
   $('#gps-ask-yes').focus();
 }
 
+function setEquip(v) {
+  state.equip = v; ls.set('rs:equip', v);
+  $$('input[name="equip"]').forEach((r) => { r.checked = r.value === v; });
+  if ($('#gps-ask-profile')) $('#gps-ask-profile').value = v;
+}
+// Le bouton GPS de la fiche ouverte suit le profil choisi
+function refreshGpsLinks() {
+  if (!currentItem) return;
+  const d = destFor(currentItem);
+  $$('#sheet a[data-gps]').forEach((a) => { a.href = gpsUrl(d.lat, d.lon, d.name, d.addr, d.parking); });
+}
+
 function gpsAskYes() {
   const d = gpsAskDest;
   if (!d) return;
-  const url = gpsUrl(d.lat, d.lon, d.name, d.addr);
+  const url = gpsUrl(d.lat, d.lon, d.name, d.addr, d.parking);
   $('#gps-ask').close();
   // (pas d'option « noopener » ici : avec elle, window.open renvoie toujours null et on ne saurait pas si l'onglet s'est ouvert)
   const w = window.open(url, '_blank');
@@ -3520,7 +3555,11 @@ function bind() {
   setupCityAutocomplete();
 
   // Balades
-  $$('input[name="equip"]').forEach((r) => r.addEventListener('change', () => { state.equip = r.value; renderWalks(); }));
+  $$('input[name="equip"]').forEach((r) => {
+    r.checked = r.value === state.equip;
+    r.addEventListener('change', () => { setEquip(r.value); renderWalks(); });
+  });
+  $('#gps-ask-profile').addEventListener('change', (e) => { setEquip(e.target.value); renderWalks(); refreshGpsLinks(); });
   $('#view-list').addEventListener('click', () => setView('list'));
   $('#view-map').addEventListener('click', () => setView('map'));
   $('#trails-radius').value = String(state.trailsRadius);

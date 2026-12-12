@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=26">
+  <link rel="stylesheet" href="style.css?v=27">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -463,6 +463,15 @@
       <p class="ask-ico" aria-hidden="true">🧭</p>
       <h2 id="gps-ask-title" class="ask-title">Voulez-vous lancer l'itinéraire vers <span id="gps-ask-name" class="accent"></span> dans GPS PMR ?</h2>
       <p id="gps-ask-addr" class="help" hidden></p>
+      <p id="gps-ask-parking" class="help" hidden></p>
+      <label class="ask-profile" for="gps-ask-profile">Mon fauteuil
+        <select id="gps-ask-profile" class="input-sm">
+          <option value="all">Réglages de GPS PMR</option>
+          <option value="manuel">♿ Manuel</option>
+          <option value="assist">🦾 3e roue / assistance</option>
+          <option value="elec">⚡ Électrique</option>
+        </select>
+      </label>
       <div class="ask-actions">
         <button type="button" class="btn btn-gps" id="gps-ask-yes">Oui, y aller avec GPS PMR</button>
         <button type="button" class="btn btn-ghost btn-block" id="gps-ask-no">Non, rester sur la fiche</button>
@@ -473,6 +482,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=26" type="module"></script>
+  <script src="app.js?v=27" type="module"></script>
 </body>
 </html>

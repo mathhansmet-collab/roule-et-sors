@@ -703,3 +703,7 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 .fsheet .more-filters { border: 0; background: transparent; }
 .fsheet .more-filters > summary { display: none; }
 .fsheet .more-filters > .more-body { display: block; padding: 0; }
+
+/* Passerelle GPS PMR : choix du fauteuil transmis */
+.ask-profile { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 14px; font-weight: 700; }
+.ask-profile select { min-height: var(--tap); flex: 1 1 auto; max-width: 260px; }
