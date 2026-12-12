@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=30">
+  <link rel="stylesheet" href="style.css?v=32">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -474,6 +474,69 @@
   </dialog>
 
   <!-- ============ PASSERELLE GPS PMR (dialog modale accessible) ============ -->
+  <!-- Avis terrain « J'ai testé sur place » -->
+  <dialog id="avis" class="ask avis-dlg" aria-labelledby="avis-title" aria-describedby="avis-place">
+    <form id="avis-form" class="ask-inner" novalidate>
+      <h2 id="avis-title" class="ask-title">✅ J'ai testé sur place</h2>
+      <p id="avis-place" class="help"></p>
+        <fieldset class="yn">
+          <legend>Entrée de plain-pied ou rampe praticable ?</legend>
+          <div class="yn-opts">
+            <input type="radio" id="av-entree-oui" name="entree" value="oui"><label for="av-entree-oui">👍 Oui</label>
+            <input type="radio" id="av-entree-non" name="entree" value="non"><label for="av-entree-non">👎 Non</label>
+            <input type="radio" id="av-entree-nsp" name="entree" value=""><label for="av-entree-nsp">Je ne sais pas</label>
+          </div>
+        </fieldset>
+        <fieldset class="yn">
+          <legend>WC accessible sans aide ?</legend>
+          <div class="yn-opts">
+            <input type="radio" id="av-wc-oui" name="wc" value="oui"><label for="av-wc-oui">👍 Oui</label>
+            <input type="radio" id="av-wc-non" name="wc" value="non"><label for="av-wc-non">👎 Non</label>
+            <input type="radio" id="av-wc-nsp" name="wc" value=""><label for="av-wc-nsp">Je ne sais pas</label>
+          </div>
+        </fieldset>
+        <fieldset class="yn">
+          <legend>Circulation aisée entre les tables ?</legend>
+          <div class="yn-opts">
+            <input type="radio" id="av-circulation-oui" name="circulation" value="oui"><label for="av-circulation-oui">👍 Oui</label>
+            <input type="radio" id="av-circulation-non" name="circulation" value="non"><label for="av-circulation-non">👎 Non</label>
+            <input type="radio" id="av-circulation-nsp" name="circulation" value=""><label for="av-circulation-nsp">Je ne sais pas</label>
+          </div>
+        </fieldset>
+        <details class="avis-more">
+          <summary>📏 Ajouter des mesures (facultatif)</summary>
+        <fieldset class="yn">
+          <legend>Terrasse accessible sans ressaut ni marche ?</legend>
+          <div class="yn-opts">
+            <input type="radio" id="av-terrasse-oui" name="terrasse" value="oui"><label for="av-terrasse-oui">👍 Oui</label>
+            <input type="radio" id="av-terrasse-non" name="terrasse" value="non"><label for="av-terrasse-non">👎 Non</label>
+            <input type="radio" id="av-terrasse-nsp" name="terrasse" value=""><label for="av-terrasse-nsp">Je ne sais pas</label>
+          </div>
+        </fieldset>
+          <div class="field-row">
+            <div class="field">
+              <label for="av-porte" class="label">Porte des WC (cm)</label>
+              <input id="av-porte" name="porte_wc" type="number" inputmode="numeric" min="40" max="200" step="1" placeholder="ex. 80">
+            </div>
+            <div class="field">
+              <label for="av-table" class="label">Hauteur sous table (cm)</label>
+              <input id="av-table" name="sous_table" type="number" inputmode="numeric" min="40" max="120" step="1" placeholder="ex. 72">
+            </div>
+          </div>
+        </details>
+        <div class="field">
+          <label for="av-comment" class="label">Commentaire (facultatif)</label>
+          <textarea id="av-comment" name="commentaire" rows="2" maxlength="280" placeholder="Ex : rampe à demander au comptoir" aria-describedby="avis-left-wrap"></textarea>
+          <p class="help" id="avis-left-wrap"><span id="avis-left">280</span> caractères restants · visible par tous, sans votre nom</p>
+        </div>
+        <p id="avis-error" class="form-errors" role="alert" hidden>Répondez à au moins une question ou laissez un commentaire.</p>
+        <div class="ask-actions">
+          <button type="submit" class="btn btn-primary">Envoyer mon avis</button>
+          <button type="button" class="btn btn-ghost" id="avis-cancel">Annuler</button>
+        </div>
+    </form>
+  </dialog>
+
   <dialog id="gps-ask" class="ask" aria-labelledby="gps-ask-title" aria-describedby="gps-ask-addr">
     <div class="ask-inner">
       <p class="ask-ico" aria-hidden="true">🧭</p>
@@ -498,6 +561,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=31" type="module"></script>
+  <script src="app.js?v=32" type="module"></script>
 </body>
 </html>

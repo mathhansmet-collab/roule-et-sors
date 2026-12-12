@@ -329,9 +329,10 @@ const Store = {
   last: {}, // item_id → date ISO de la dernière confirmation
   async confirmations() {
     if (this.backend === 'supabase') {
-      const v = await this.sb.from('rs_item_stats').select('item_id, confirmations_count, last_verified_at').limit(10000);
+      const v = await this.sb.from('rs_item_stats').select('*').limit(10000);
       if (!v.error) {
         this.last = Object.fromEntries(v.data.map((r) => [r.item_id, r.last_verified_at]));
+        this.recent = Object.fromEntries(v.data.map((r) => [r.item_id, r.recent_90j ?? null]));
         return Object.fromEntries(v.data.map((r) => [r.item_id, r.confirmations_count]));
       }
       const { data, error } = await this.sb.from('rs_confirmations').select('item_id, created_at').limit(10000);
@@ -391,7 +392,66 @@ const Store = {
     ls.set('rs:myVotes', [...ls.get('rs:myVotes', []), id]);
     return true;
   },
+
+  // Avis terrain « J'ai testé sur place » (table rs_avis ; repli localStorage « rs:avis »)
+  recent: {},
+  avisDoneToday(id) { return ls.get('rs:avisDone', {})[id] === new Date().toISOString().slice(0, 10); },
+  async addAvis(id, a) {
+    const row = { item_id: id, device_id: DEVICE_ID, ...a };
+    if (this.backend === 'supabase') {
+      const { error } = await this.sb.from('rs_avis').insert(row);
+      if (error && error.code !== '23505') throw error; // 23505 : déjà un avis aujourd'hui depuis cet appareil
+    } else {
+      const all = ls.get('rs:avis', []);
+      all.unshift({ ...row, created_at: new Date().toISOString() });
+      ls.set('rs:avis', all.slice(0, 500));
+      if (a.entree !== false) {
+        const c = ls.get('rs:confirmations', {}); c[id] = (c[id] || 0) + 1; ls.set('rs:confirmations', c);
+        ls.set('rs:confirmDates', { ...ls.get('rs:confirmDates', {}), [id]: new Date().toISOString() });
+      }
+    }
+    ls.set('rs:avisDone', { ...ls.get('rs:avisDone', {}), [id]: new Date().toISOString().slice(0, 10) });
+  },
+  async avis() {
+    if (this.backend === 'supabase') {
+      const since = new Date(Date.now() - 730 * 864e5).toISOString(); // 2 ans d'avis
+      const { data, error } = await this.sb.from('rs_avis')
+        .select('item_id, entree, wc_sans_aide, circulation, terrasse_sans_ressaut, porte_wc_cm, sous_table_cm, commentaire, created_at')
+        .gte('created_at', since).order('created_at', { ascending: false }).limit(5000);
+      if (!error) return data;
+    }
+    return ls.get('rs:avis', []);
+  },
 };
+
+/* Résumé des avis par fiche : majorité oui/non par question, dernière mesure, 3 derniers commentaires */
+const AVIS_Q = ['entree', 'wc_sans_aide', 'circulation', 'terrasse_sans_ressaut'];
+function summarizeAvis(rows) {
+  const by = {};
+  for (const r of rows) { // du plus récent au plus ancien
+    const s = by[r.item_id] ||= { count: 0, yes: {}, no: {}, comments: [], last: null, porteWcCm: null, sousTableCm: null };
+    s.count++;
+    s.last ||= r.created_at;
+    for (const q of AVIS_Q) {
+      if (r[q] === true) s.yes[q] = (s.yes[q] || 0) + 1;
+      if (r[q] === false) s.no[q] = (s.no[q] || 0) + 1;
+    }
+    s.porteWcCm ??= r.porte_wc_cm ?? null;
+    s.sousTableCm ??= r.sous_table_cm ?? null;
+    if (r.commentaire && s.comments.length < 3) s.comments.push({ t: r.commentaire, at: r.created_at });
+  }
+  const major = (s, q) => ((s.yes[q] || 0) > (s.no[q] || 0) ? true : (s.no[q] || 0) > (s.yes[q] || 0) ? false : null);
+  for (const s of Object.values(by)) {
+    Object.assign(s, {
+      entreeOk: major(s, 'entree'), wcSansAide: major(s, 'wc_sans_aide'),
+      circulation: major(s, 'circulation'), terrasseSansRessaut: major(s, 'terrasse_sans_ressaut'),
+    });
+  }
+  return by;
+}
+async function loadAvis() {
+  try { state.avisSummary = summarizeAvis(await Store.avis()); } catch { /* hors ligne */ }
+}
 
 /* Favoris : on garde un instantané de la fiche pour la retrouver même hors de la ville courante */
 const Favs = {
@@ -1770,7 +1830,10 @@ const RLEVEL = {
   non: { cls: 'no', ico: '❌', txt: 'Non accessible', rank: 3 },
 };
 // Une confirmation sur place par la communauté vaut « accessible »
-const restoLevel = (r) => (trustOf(r) === 'communaute' && r.level !== 'non' ? 'ok' : r.level);
+const restoLevel = (r) => {
+  if (state.avisSummary?.[r.id]?.entreeOk === false) return r.level === 'non' ? 'non' : 'partiel'; // jugée difficile sur place
+  return trustOf(r) === 'communaute' && r.level !== 'non' ? 'ok' : r.level;
+};
 
 /* ---- Acceslibre → fiche accessibilité ---- */
 const isTrue = (v) => v === true, isFalse = (v) => v === false;
@@ -2100,7 +2163,10 @@ function pmrOf(r) {
     entree: pick(c.entree, alOnly === null ? null : a.access ?? null, null),
     sonnette: pick(c.sonnette, alOnly === null ? null : a.call ?? null, null),
     porteEntreeCm: pick(c.porteEntreeCm, alOnly === null ? null : a.width ?? null, null),
-    wcAdapte: pick(c.wcSansAide, wcAl, r.osmWc ?? (r.source === 'osm' && a.wc === 'oui' ? true : null)),
+    wcSansAide: pick(c.wcSansAide, null, null), // « WC accessible sans aide ? » : question distincte de « WC adapté »
+    wcAdapte: pick(null, wcAl, r.osmWc ?? (r.source === 'osm' && a.wc === 'oui' ? true : null)),
+    entreeTestee: pick(c.entreeOk, null, null),
+    circulation: pick(c.circulation, null, null),
     porteWcCm: pick(c.porteWcCm, null, null),
     sousTableCm: pick(c.sousTableCm, null, null),
     terrasse: pick(null, null, r.osmTerrace ?? (r.terrace ? true : null)),
@@ -2154,6 +2220,7 @@ function restoBadges(r, { inSheet = false } = {}) {
   if (r.vegan) b.push('<span class="badge info"><span aria-hidden="true">🥦</span> Végétalien</span>');
   else if (r.veg) b.push('<span class="badge info"><span aria-hidden="true">🌱</span> Végétarien</span>');
   if (trustOf(r) === 'communaute') b.push(freshnessBadge(r));
+  if (state.avisSummary?.[r.id]?.entreeOk === false) b.push('<span class="badge warn"><span aria-hidden="true">⚠️</span> Entrée jugée difficile sur place</span>');
   restoSources(r).forEach((x) => { if (x.src !== 'communaute') b.push(`<span class="badge src ${SRC[x.src].cls}"><span aria-hidden="true">${SRC[x.src].ico}</span> ${SRC[x.src].txt}</span>`); });
   if (inSheet && r.source === 'osm' && trustOf(r) !== 'communaute') b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Indicatif, pas encore vérifié</span>');
   return b.map(li).join('');
@@ -2283,10 +2350,13 @@ function pmrCriteriaHtml(r) {
   const rows = [
     ['🚪 Type d\'accès', access(p.entree.value), p.entree.src],
     ...(p.entree.value === 'rampe-mobile' || p.sonnette.value != null ? [['🛎 Sonnette d\'appel', yesNo(p.sonnette.value), p.sonnette.src]] : []),
+    ['✅ Entrée praticable (testée)', yesNo(p.entreeTestee.value, 'Oui', 'Difficile'), p.entreeTestee.src],
     ['📏 Porte d\'entrée (≥ 80 cm)', cm(p.porteEntreeCm.value, 80), p.porteEntreeCm.src],
     ['🚻 WC adapté', yesNo(p.wcAdapte.value), p.wcAdapte.src],
+    ['🚻 WC utilisable sans aide (testé)', yesNo(p.wcSansAide.value), p.wcSansAide.src],
     ['🚻 Porte des WC (≥ 80 cm)', cm(p.porteWcCm.value, 80), p.porteWcCm.src],
     ['🪑 Hauteur sous table (≥ 70 cm)', cm(p.sousTableCm.value, 70), p.sousTableCm.src],
+    ['↔️ Circulation entre les tables', yesNo(p.circulation.value, 'Aisée', 'Difficile'), p.circulation.src],
     ['🌤 Terrasse', yesNo(p.terrasse.value), p.terrasse.src],
     ...(p.terrasse.value !== false ? [['🌤 Terrasse sans ressaut', yesNo(p.terrasseSansRessaut.value, 'Sans marche', 'Ressaut ou marche'), p.terrasseSansRessaut.src]] : []),
     ['🅿️ Parking PMR', yesNo(p.parkingPmr.value), p.parkingPmr.src],
@@ -2297,6 +2367,71 @@ function pmrCriteriaHtml(r) {
         ${rows.map(([l, v, src]) => `<div class="truth-row"><dt>${l}</dt><dd>${v} ${srcTag(src)}</dd></div>`).join('')}
       </dl>
       <p class="help">« À vérifier » : information absente d'acceslibre et d'OpenStreetMap. Les avis « J'ai testé sur place » la complètent.</p>`;
+}
+
+// Bloc « Avis terrain » : compteur récent, résumé des réponses, derniers commentaires, bouton « J'ai testé sur place »
+function avisBlockHtml(r) {
+  const n = confirmCount(r), last = lastVerifiedOf(r), s = state.avisSummary?.[r.id];
+  const recent = Store.recent?.[r.id];
+  const done = Store.avisDoneToday(r.id);
+  const line = (q, label) => {
+    const y = s?.yes[q] || 0, no = s?.no[q] || 0;
+    return y + no ? `<li>${label} : <strong>${y} oui</strong> · ${no} non</li>` : '';
+  };
+  const answers = s ? [line('entree', 'Entrée praticable'), line('wc_sans_aide', 'WC sans aide'), line('circulation', 'Circulation entre les tables'), line('terrasse_sans_ressaut', 'Terrasse sans ressaut')].join('') : '';
+  return `
+  <div class="confirm-box avis-box">
+    <p class="avis-count">${n
+      ? `✅ Confirmé <strong>${n} fois</strong>${last ? ` · dernier avis ${esc(agoText(last))}` : ''}${recent != null && recent !== n ? ` · ${recent} ces 90 derniers jours` : ''}`
+      : '✅ Pas encore testé sur place par la communauté'}</p>
+    ${answers ? `<ul class="avis-sum">${answers}</ul>` : ''}
+    ${s?.comments?.length ? `<ul class="avis-comments" aria-label="Derniers commentaires">${s.comments.map((c) => `<li>« ${esc(c.t)} » <small>${esc(agoText(new Date(c.at)))}</small></li>`).join('')}</ul>` : ''}
+    <button type="button" class="btn ${done ? 'btn-ghost' : 'btn-primary'}" data-act="avis" aria-haspopup="dialog" ${done ? 'disabled' : ''}>
+      ${done ? '✔️ Merci, avis envoyé aujourd\'hui' : '✅ J\'ai testé sur place'}</button>
+  </div>`;
+}
+
+/* ---- Micro-modale « J'ai testé sur place » ---- */
+let avisItem = null;
+function openAvis(item) {
+  avisItem = item;
+  const dlg = $('#avis'), form = $('#avis-form');
+  form.reset();
+  form.querySelector('.avis-more').open = false;
+  $('#avis-place').textContent = item.title;
+  $('#avis-left').textContent = '280';
+  $('#avis-error').hidden = true;
+  dlg.showModal();
+  form.querySelector('input[name="entree"]').focus();
+}
+async function onAvisSubmit(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  const yn = (name) => { const v = form.elements[name].value; return v === 'oui' ? true : v === 'non' ? false : null; };
+  const num = (name, min, max) => { const v = parseInt(form.elements[name].value, 10); return Number.isFinite(v) && v >= min && v <= max ? v : null; };
+  const a = {
+    entree: yn('entree'), wc_sans_aide: yn('wc'), circulation: yn('circulation'),
+    terrasse_sans_ressaut: yn('terrasse'), porte_wc_cm: num('porte_wc', 40, 200), sous_table_cm: num('sous_table', 40, 120),
+    commentaire: form.elements.commentaire.value.trim().slice(0, 280) || null,
+  };
+  if (Object.values(a).every((v) => v === null)) {
+    $('#avis-error').hidden = false;
+    form.querySelector('input[name="entree"]').focus();
+    return;
+  }
+  const btn = form.querySelector('[type="submit"]');
+  btn.disabled = true;
+  try {
+    await Store.addAvis(avisItem.id, a);
+    [state.confirmations] = await Promise.all([Store.confirmations(), loadAvis()]);
+    $('#avis').close();
+    toast('✅ Merci ! Votre avis aide toute la communauté');
+    openSheet(avisItem);
+    renderRestos();
+  } catch (err) {
+    console.error(err);
+    toast('Échec de l\'envoi, réessayez');
+  } finally { btn.disabled = false; }
 }
 
 // Bloc « Sources & fraîcheur » : chaque source, son statut et sa date
@@ -2360,7 +2495,7 @@ function restoSheet(r) {
       ${a.warns?.length ? `<p class="help resto-warn">⚠️ ${esc(a.warns.join(' · '))}</p>` : ''}
       ${extras.length ? `<ul class="resto-extras">${extras.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
       ${r.wheelNote ? `<p class="help">📝 ${esc(r.wheelNote)}</p>` : ''}
-      ${confirmHtml(r)}
+      ${avisBlockHtml(r)}
       ${sourcesHtml(r)}
       <p class="help">Une info fausse ou manquante ?</p>
       <div class="actions-row">
@@ -3505,6 +3640,7 @@ async function onSheetAction(act) {
     }
   }
 
+  if (act === 'avis') return openAvis(item);
   if (act === 'confirm') {
     if (Store.hasVoted(item.id)) return toast('Vous avez déjà confirmé cette fiche');
     try {
@@ -3857,6 +3993,10 @@ function bind() {
   $$('input[name="kind"]').forEach((r) => r.addEventListener('change', () => setKind(r.value)));
   $('#verify-search').addEventListener('input', renderVerify);
   $('#add-form').addEventListener('submit', onSubmit);
+  $('#avis-form').addEventListener('submit', onAvisSubmit);
+  $('#avis-cancel').addEventListener('click', () => $('#avis').close());
+  $('#avis-form').elements.commentaire.addEventListener('input', (e) => { $('#avis-left').textContent = String(280 - e.target.value.length); });
+  $('#avis').addEventListener('close', () => { if (currentItem) $('#sheet [data-act="avis"]')?.focus(); });
   let dupTimer;
   const dupSoon = () => { clearTimeout(dupTimer); dupTimer = setTimeout(renderDuplicates, 200); };
   $('#f-title').addEventListener('input', dupSoon);
@@ -3914,7 +4054,7 @@ async function init() {
     ? '🌍 Les fiches sont partagées avec toute la communauté.'
     : '📱 Les fiches sont enregistrées sur cet appareil (partage global possible via Supabase).';
 
-  [state.userItems, state.confirmations] = await Promise.all([Store.listItems(), Store.confirmations()]);
+  [state.userItems, state.confirmations] = await Promise.all([Store.listItems(), Store.confirmations(), loadAvis()]);
   Store.obstacles().then((o) => { state.obstacles = o; renderWalks(); }).catch(() => {});
   renderWalks();
   await loadEvents();

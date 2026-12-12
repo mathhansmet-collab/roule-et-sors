@@ -198,3 +198,86 @@ create or replace view public.rs_item_stats with (security_invoker = true) as
   select item_id, count(*)::int as confirmations_count, max(created_at) as last_verified_at
     from public.rs_confirmations group by item_id;
 grant select on public.rs_item_stats to anon, authenticated;
+
+-- =====================================================================
+-- Avis terrain « J'ai testé sur place » (3 questions oui/non + mesures + commentaire)
+-- Un avis par appareil, par fiche et par jour. Lecture publique, ajout contrôlé, ni modification ni suppression.
+-- Relançable sans risque.
+-- =====================================================================
+create table if not exists public.rs_avis (
+  id            bigint generated always as identity primary key,
+  item_id       text not null check (char_length(item_id) between 1 and 120),
+  device_id     uuid not null,
+  entree        boolean,               -- entrée de plain-pied ou rampe praticable ?
+  wc_sans_aide  boolean,               -- WC accessible sans aide ?
+  circulation   boolean,               -- circulation aisée entre les tables ?
+  terrasse_sans_ressaut boolean,
+  porte_wc_cm   smallint check (porte_wc_cm is null or porte_wc_cm between 40 and 200),
+  sous_table_cm smallint check (sous_table_cm is null or sous_table_cm between 40 and 120),
+  commentaire   text check (commentaire is null or char_length(commentaire) <= 280),
+  jour          date not null default current_date,
+  created_at    timestamptz not null default now(),
+  unique (item_id, device_id, jour),
+  check (entree is not null or wc_sans_aide is not null or circulation is not null
+         or terrasse_sans_ressaut is not null or porte_wc_cm is not null or sous_table_cm is not null
+         or char_length(coalesce(commentaire, '')) > 0)
+);
+alter table public.rs_avis enable row level security;
+grant select, insert on public.rs_avis to anon, authenticated;
+grant usage on sequence public.rs_avis_id_seq to anon, authenticated;
+revoke update, delete, truncate on public.rs_avis from anon, authenticated;
+
+drop policy if exists "rs_avis lecture publique" on public.rs_avis;
+create policy "rs_avis lecture publique" on public.rs_avis for select to anon, authenticated using (true);
+drop policy if exists "rs_avis ajout public" on public.rs_avis;
+create policy "rs_avis ajout public" on public.rs_avis for insert to anon, authenticated with check (true);
+
+-- Date et jour imposés par le serveur + anti-spam (200 avis par heure au total)
+create or replace function public.rs_avis_guard() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  new.created_at := now();
+  new.jour := current_date;
+  new.commentaire := nullif(btrim(new.commentaire), '');
+  if (select count(*) from public.rs_avis where created_at > now() - interval '1 hour') >= 200 then
+    raise exception 'Trop d''avis envoyés récemment, réessayez plus tard';
+  end if;
+  return new;
+end $$;
+drop trigger if exists rs_avis_guard on public.rs_avis;
+create trigger rs_avis_guard before insert on public.rs_avis
+  for each row execute function public.rs_avis_guard();
+
+-- Un avis positif sur l'entrée compte comme une confirmation de la fiche communautaire
+create or replace function public.rs_avis_bump() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.entree is distinct from false then
+    perform public.rs_confirmations_bump_item(new.item_id, new.created_at);
+  end if;
+  return new;
+end $$;
+create or replace function public.rs_confirmations_bump_item(p_item text, p_at timestamptz) returns void
+language sql security definer set search_path = public as $$
+  update public.rs_items
+     set confirmations_count = confirmations_count + 1,
+         last_verified_at = greatest(coalesce(last_verified_at, p_at), p_at)
+   where p_item like 'sb-%' and 'sb-' || id::text = p_item;
+$$;
+revoke execute on function public.rs_confirmations_bump_item(text, timestamptz) from public, anon, authenticated;
+drop trigger if exists rs_avis_bump on public.rs_avis;
+create trigger rs_avis_bump after insert on public.rs_avis
+  for each row execute function public.rs_avis_bump();
+
+-- Statistiques : confirmations simples + avis dont l'entrée n'est pas jugée impraticable
+drop view if exists public.rs_item_stats;
+create view public.rs_item_stats with (security_invoker = true) as
+  select item_id,
+         count(*)::int as confirmations_count,
+         max(created_at) as last_verified_at,
+         count(*) filter (where created_at > now() - interval '90 days')::int as recent_90j
+    from (select item_id, created_at from public.rs_confirmations
+          union all
+          select item_id, created_at from public.rs_avis where entree is distinct from false) x
+   group by item_id;
+grant select on public.rs_item_stats to anon, authenticated;
