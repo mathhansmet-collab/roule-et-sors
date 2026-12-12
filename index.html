@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=29">
+  <link rel="stylesheet" href="style.css?v=30">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -230,6 +230,21 @@
           <button type="button" class="chip" data-rflag="vegan" aria-pressed="false">🥦 Végétalien</button>
           <button type="button" class="chip" data-rflag="fav" aria-pressed="false">⭐ Favoris</button>
         </div>
+        <p class="fgroup" id="raccess-h">Type d'entrée</p>
+        <div class="chips" role="group" aria-labelledby="raccess-h">
+          <button type="button" class="chip" data-raccess="all" aria-pressed="true">Toutes</button>
+          <button type="button" class="chip" data-raccess="plain-pied" aria-pressed="false">🚪 Plain-pied</button>
+          <button type="button" class="chip" data-raccess="rampe-fixe" aria-pressed="false">↗️ Rampe fixe</button>
+          <button type="button" class="chip" data-raccess="rampe-mobile" aria-pressed="false">🛎 Rampe mobile</button>
+        </div>
+        <p class="fgroup" id="rmes-h">Mesures</p>
+        <div class="chips" role="group" aria-labelledby="rmes-h" aria-describedby="rmes-help">
+          <button type="button" class="chip" data-rflag="door80" aria-pressed="false">📏 Porte ≥ 80 cm</button>
+          <button type="button" class="chip" data-rflag="wcdoor80" aria-pressed="false">🚻 Porte WC ≥ 80 cm</button>
+          <button type="button" class="chip" data-rflag="table70" aria-pressed="false">🪑 Sous table ≥ 70 cm</button>
+          <button type="button" class="chip" data-rflag="terrace0" aria-pressed="false">🌤 Terrasse sans ressaut</button>
+        </div>
+        <p class="help" id="rmes-help">Porte WC, hauteur sous table et terrasse sans ressaut : connues seulement grâce aux tests sur place de la communauté.</p>
         <div class="chips" role="group" aria-label="Type d'établissement">
           <button type="button" class="chip" data-rtype="all" aria-pressed="true">Tous</button>
           <button type="button" class="chip" data-rtype="restaurant" aria-pressed="false">🍽️ Restaurants</button>
@@ -483,6 +498,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=29" type="module"></script>
+  <script src="app.js?v=30" type="module"></script>
 </body>
 </html>

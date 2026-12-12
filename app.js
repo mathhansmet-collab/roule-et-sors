@@ -582,7 +582,7 @@ const state = {
   placesMap: null,
   // Restaurants
   restos: [], restosStatus: 'idle', restosSrc: {}, restosErr: '',
-  rType: 'all', rLevel: 'all', rFlags: new Set(), rCuisine: 'all', rQuery: '', rSort: 'access',
+  rType: 'all', rLevel: 'all', rAccess: 'all', alDate: null, avisSummary: {}, rFlags: new Set(), rCuisine: 'all', rQuery: '', rSort: 'access',
   rRadius: ls.get('rs:rRadius', 2), rCenter: null, rOrigin: null, rView: 'list', restosMap: null,
   map: null,
   miniMap: null,
@@ -1814,10 +1814,14 @@ function alA11y(d) {
   const parking = isTrue(d.stationnement_pmr) || isTrue(d.stationnement_ext_pmr) ? 'oui'
     : isFalse(d.stationnement_pmr) || isFalse(d.stationnement_ext_pmr) ? 'non' : null;
   const labels = Array.isArray(d.labels) ? d.labels : [];
+  // Type d'accès : plain-pied (y compris entrée PMR dédiée ou élévateur) | rampe-fixe | rampe-mobile | marches
+  const access = isTrue(d.entree_plain_pied) || isTrue(d.entree_pmr) || isTrue(d.entree_ascenseur) ? 'plain-pied'
+    : ramp === 'fixe' ? 'rampe-fixe' : ramp === 'amovible' ? 'rampe-mobile' : isFalse(d.entree_plain_pied) ? 'marches' : null;
   return {
-    entry, inside, wc, parking, width, notes, warns,
+    entry, inside, wc, parking, width, notes, warns, access,
     door: [d.entree_porte_type, d.entree_porte_manoeuvre].filter(Boolean).join(', '),
-    call: isTrue(d.entree_dispositif_appel), help: isTrue(d.entree_aide_humaine),
+    call: isTrue(d.entree_dispositif_appel) ? true : isFalse(d.entree_dispositif_appel) ? false : null,
+    help: isTrue(d.entree_aide_humaine),
     staff: d.accueil_personnels === 'formés', hearing: isTrue(d.accueil_equipements_malentendants_presence),
     transport: isTrue(d.transport_station_presence), th: labels.includes('th'),
   };
@@ -1856,7 +1860,10 @@ function mapOsmResto(el) {
     cuisineTxt: String(t.cuisine || '').replace(/_/g, ' ').replace(/;/g, ', '),
     veg: diet('vegetarian') || diet('vegan') || /vegetarian|vegan/.test(t.cuisine || ''),
     vegan: diet('vegan') || /vegan/.test(t.cuisine || '') || /vegan|v[eé]g[eé]talien/i.test(t.name || ''), terrace: t.outdoor_seating === 'yes', takeaway: ['yes', 'only'].includes(t.takeaway),
-    osmWheel: t.wheelchair || '', wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
+    osmWheel: t.wheelchair || '', osmTs: el.timestamp ? String(el.timestamp).slice(0, 10) : null,
+    osmWc: ['yes', 'designated'].includes(t['toilets:wheelchair']) ? true : t['toilets:wheelchair'] === 'no' ? false : null,
+    osmTerrace: t.outdoor_seating === 'yes' ? true : t.outdoor_seating === 'no' ? false : null,
+    wheelNote: t['wheelchair:description:fr'] || t['wheelchair:description'] || '',
     level: OSM_LEVEL[t.wheelchair] || 'inconnu',
     a11y: { wc: ['yes', 'designated'].includes(t['toilets:wheelchair']) ? 'oui' : t['toilets:wheelchair'] === 'no' ? 'non' : null, notes: [], warns: [] },
     seedConfirmations: 0,
@@ -1889,6 +1896,7 @@ function mergeRestos(al, osm) {
       website: a.website || o.website, phone: o.phone, hours: o.hours, cuisineTxt: o.cuisineTxt,
       cuisines: [...new Set([...o.cuisines, ...a.cuisines])], veg: o.veg || a.veg, vegan: o.vegan || a.vegan,
       terrace: o.terrace, takeaway: o.takeaway, osmWheel: o.osmWheel, wheelNote: o.wheelNote,
+      osmTs: o.osmTs, osmWc: o.osmWc, osmTerrace: o.osmTerrace, osmSnap: o.osmSnap,
       level: a.level === 'inconnu' ? o.level : a.level,
       a11y: { ...a.a11y, wc: a.a11y.wc ?? o.a11y.wc },
     };
@@ -1917,6 +1925,18 @@ async function acceslibreRid(refresh = false) {
     if (csv?.id) { ls.set('rs:alRid', csv.id); return csv.id; }
   } catch { /* garde l'identifiant connu */ }
   return ACCESLIBRE_RID;
+}
+
+async function acceslibreExportDate() {
+  const c = ls.get('rs:alDate', null);
+  if (c && Date.now() - c.t < 6 * 3600e3) return c.d;
+  try {
+    const rid = await acceslibreRid();
+    const ds = await fetchJson(`https://www.data.gouv.fr/api/1/datasets/${ACCESLIBRE_DATASET}/`, 8000);
+    const d = (ds.resources || []).find((r) => r.id === rid)?.last_modified?.slice(0, 10) || null;
+    if (d) ls.set('rs:alDate', { t: Date.now(), d });
+    return d;
+  } catch { return c?.d || null; }
 }
 
 const AL_COLUMNS = ['id', 'name', 'activite', 'numero', 'voie', 'commune', 'latitude', 'longitude', 'site_internet', 'web_url',
@@ -1963,7 +1983,7 @@ async function fetchAcceslibre(center, km) {
 function restosQuery(center, km) {
   return `[out:json][timeout:25];
 nwr["amenity"~"^(restaurant|fast_food|cafe|ice_cream)$"]["name"](around:${Math.round(km * 1000)},${center.lat.toFixed(5)},${center.lon.toFixed(5)});
-out center tags;`;
+out center meta;`; // meta : date de dernière modification de chaque fiche OSM
 }
 async function fetchOsmRestos(center, km) {
   const json = await overpassFetch(restosQuery(center, km), 35000);
@@ -1982,7 +2002,7 @@ async function loadRestoSnapshot(city, center, km) {
     const T = { n: 'node', w: 'way', r: 'relation' };
     // rows : [type, id, amenity, nom, lat, lon, {tags utiles}]
     const els = (snap.rows || []).map(([t, id, amenity, name, lat, lon, tags]) => ({ type: T[t] || 'node', id, lat, lon, tags: { ...tags, amenity, name } }));
-    return osmRestosFrom(els).filter((r) => metres(center, r) <= km * 1000);
+    return osmRestosFrom(els).filter((r) => metres(center, r) <= km * 1000).map((r) => ({ ...r, osmSnap: snap.generated }));
   } catch { return []; }
 }
 
@@ -1998,6 +2018,7 @@ async function loadRestos(force = false) {
   if (run !== restoRun) return;
   if (!center) { state.restosStatus = 'error'; state.restosErr = 'Ville introuvable'; renderRestos(); return; }
   state.rOrigin = center;
+  acceslibreExportDate().then((d) => { state.alDate = d; });
   const key = `restos:${center.lat.toFixed(3)},${center.lon.toFixed(3)}:${km}`;
   const cached = await IDB.get(key).catch(() => null);
   if (run !== restoRun) return;
@@ -2044,6 +2065,18 @@ function filteredRestos() {
   if (f.has('terrace')) list = list.filter((r) => r.terrace);
   if (f.has('veg')) list = list.filter((r) => r.veg || r.vegan);
   if (f.has('vegan')) list = list.filter((r) => r.vegan);
+  // Critères PMR fins
+  if (state.rAccess !== 'all' || f.has('door80') || f.has('wcdoor80') || f.has('table70') || f.has('terrace0')) {
+    list = list.filter((r) => {
+      const p = pmrOf(r);
+      if (state.rAccess !== 'all' && p.entree.value !== state.rAccess) return false;
+      if (f.has('door80') && !(p.porteEntreeCm.value >= 80)) return false;
+      if (f.has('wcdoor80') && !(p.porteWcCm.value >= 80)) return false;
+      if (f.has('table70') && !(p.sousTableCm.value >= 70)) return false;
+      if (f.has('terrace0') && p.terrasseSansRessaut.value !== true) return false;
+      return true;
+    });
+  }
   if (state.rCuisine !== 'all') list = list.filter((r) => r.cuisines?.includes(state.rCuisine));
   const q = norm(state.rQuery);
   if (q) list = list.filter((r) => norm(`${r.title} ${r.cuisineTxt || ''} ${r.address || ''}`).includes(q));
@@ -2053,6 +2086,50 @@ function filteredRestos() {
     ? (a, b) => dist.get(a.id) - dist.get(b.id)
     : (a, b) => rank(a) - rank(b) || (b.a11y?.wc === 'oui') - (a.a11y?.wc === 'oui') || dist.get(a.id) - dist.get(b.id));
 }
+
+/* ---- Critères PMR fins : valeur + origine (avis terrain > acceslibre > OSM) ---- */
+const communityPmr = (id) => state.avisSummary?.[id] || {}; // rempli par les avis « J'ai testé sur place »
+function pmrOf(r) {
+  const a = r.a11y || {}, c = communityPmr(r.id);
+  const pick = (comm, al, osm) => (comm != null ? { value: comm, src: 'communaute' }
+    : al != null ? { value: al, src: 'acceslibre' } : osm != null ? { value: osm, src: 'osm' } : { value: null, src: null });
+  const alOnly = r.source === 'osm' ? null : undefined; // fiche sans acceslibre : pas de valeur acceslibre
+  const wcAl = alOnly === null ? null : a.wc === 'oui' ? true : a.wc === 'non' || a.wc === 'aucun' ? false : null;
+  return {
+    entree: pick(c.entree, alOnly === null ? null : a.access ?? null, null),
+    sonnette: pick(c.sonnette, alOnly === null ? null : a.call ?? null, null),
+    porteEntreeCm: pick(c.porteEntreeCm, alOnly === null ? null : a.width ?? null, null),
+    wcAdapte: pick(c.wcSansAide, wcAl, r.osmWc ?? (r.source === 'osm' && a.wc === 'oui' ? true : null)),
+    porteWcCm: pick(c.porteWcCm, null, null),
+    sousTableCm: pick(c.sousTableCm, null, null),
+    terrasse: pick(null, null, r.osmTerrace ?? (r.terrace ? true : null)),
+    terrasseSansRessaut: pick(c.terrasseSansRessaut, null, null),
+    parkingPmr: pick(null, alOnly === null ? null : a.parking === 'oui' ? true : a.parking === 'non' ? false : null, null),
+  };
+}
+const ACCESS_TXT = { 'plain-pied': 'De plain-pied', 'rampe-fixe': 'Rampe fixe', 'rampe-mobile': 'Rampe mobile', marches: 'Marche(s) sans rampe' };
+const SRC = {
+  acceslibre: { ico: '🏛', txt: 'acceslibre', cls: 'src-al' },
+  osm: { ico: '🗺', txt: 'OSM', cls: 'src-osm' },
+  communaute: { ico: '✅', txt: 'Communauté', cls: 'src-com' },
+};
+const srcTag = (src) => (src ? `<span class="src-tag ${SRC[src].cls}" title="Source : ${SRC[src].txt}"><span aria-hidden="true">${SRC[src].ico}</span> ${SRC[src].txt}</span>` : '');
+const frDate = (d) => (d ? new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+
+// Sources présentes sur une fiche, avec leur date
+function restoSources(r) {
+  const out = [];
+  if (r.source !== 'osm') out.push({ src: 'acceslibre', date: state.alDate, note: 'base nationale officielle', dateTxt: state.alDate ? `export du ${frDate(state.alDate)}` : 'export quotidien', url: r.alUrl });
+  if (r.source !== 'acceslibre') {
+    out.push({ src: 'osm', date: r.osmTs, note: 'données collaboratives indicatives',
+      dateTxt: r.osmTs ? `modifié le ${frDate(r.osmTs)}` : r.osmSnap ? `copie du ${frDate(r.osmSnap)}` : '',
+      url: r.osmType ? `https://www.openstreetmap.org/${r.osmType}/${r.osmId}` : '' });
+  }
+  const n = confirmCount(r), last = lastVerifiedOf(r);
+  if (n) out.push({ src: 'communaute', date: last, note: `${n} test${n > 1 ? 's' : ''} sur place`, dateTxt: last ? `dernier ${agoText(last)}` : '' });
+  return out;
+}
+const sourceBadges = (r) => restoSources(r).map((x) => `<span class="badge src ${SRC[x.src].cls}"><span aria-hidden="true">${SRC[x.src].ico}</span> ${SRC[x.src].txt}</span>`).join('');
 
 function restoEntryLine(r) {
   const a = r.a11y || {};
@@ -2076,8 +2153,8 @@ function restoBadges(r, { inSheet = false } = {}) {
   if (r.vegan) b.push('<span class="badge info"><span aria-hidden="true">🥦</span> Végétalien</span>');
   else if (r.veg) b.push('<span class="badge info"><span aria-hidden="true">🌱</span> Végétarien</span>');
   if (trustOf(r) === 'communaute') b.push(freshnessBadge(r));
-  else if (r.source !== 'osm') b.push('<span class="badge trust-community"><span aria-hidden="true">🏛</span> acceslibre</span>');
-  else if (inSheet) b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>');
+  restoSources(r).forEach((x) => { if (x.src !== 'communaute') b.push(`<span class="badge src ${SRC[x.src].cls}"><span aria-hidden="true">${SRC[x.src].ico}</span> ${SRC[x.src].txt}</span>`); });
+  if (inSheet && r.source === 'osm' && trustOf(r) !== 'communaute') b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Indicatif, pas encore vérifié</span>');
   return b.map(li).join('');
 }
 
@@ -2195,6 +2272,45 @@ function restoNear() {
 }
 
 /* ---- Fiche restaurant ---- */
+// Tableau des critères PMR fins : valeur, seuil et origine de chaque information
+function pmrCriteriaHtml(r) {
+  const p = pmrOf(r);
+  const unk = '<span class="badge info">❓ À vérifier</span>';
+  const yesNo = (v, yes = 'Oui', no = 'Non') => (v === true ? `<span class="badge ok">✅ ${yes}</span>` : v === false ? `<span class="badge no">❌ ${no}</span>` : unk);
+  const cm = (v, min) => (v == null ? unk : `<span class="badge ${v >= min ? 'ok' : v >= min - 3 ? 'warn' : 'no'}">${v >= min ? '✅' : '⚠️'} ${v} cm</span>`);
+  const access = (v) => (!v ? unk : `<span class="badge ${v === 'marches' ? 'no' : v === 'rampe-mobile' ? 'warn' : 'ok'}">${esc(ACCESS_TXT[v])}</span>`);
+  const rows = [
+    ['🚪 Type d\'accès', access(p.entree.value), p.entree.src],
+    ...(p.entree.value === 'rampe-mobile' || p.sonnette.value != null ? [['🛎 Sonnette d\'appel', yesNo(p.sonnette.value), p.sonnette.src]] : []),
+    ['📏 Porte d\'entrée (≥ 80 cm)', cm(p.porteEntreeCm.value, 80), p.porteEntreeCm.src],
+    ['🚻 WC adapté', yesNo(p.wcAdapte.value), p.wcAdapte.src],
+    ['🚻 Porte des WC (≥ 80 cm)', cm(p.porteWcCm.value, 80), p.porteWcCm.src],
+    ['🪑 Hauteur sous table (≥ 70 cm)', cm(p.sousTableCm.value, 70), p.sousTableCm.src],
+    ['🌤 Terrasse', yesNo(p.terrasse.value), p.terrasse.src],
+    ...(p.terrasse.value !== false ? [['🌤 Terrasse sans ressaut', yesNo(p.terrasseSansRessaut.value, 'Sans marche', 'Ressaut ou marche'), p.terrasseSansRessaut.src]] : []),
+    ['🅿️ Parking PMR', yesNo(p.parkingPmr.value), p.parkingPmr.src],
+  ];
+  return `
+      <h4 class="sub-h">Critères détaillés</h4>
+      <dl class="truth pmr-fine">
+        ${rows.map(([l, v, src]) => `<div class="truth-row"><dt>${l}</dt><dd>${v} ${srcTag(src)}</dd></div>`).join('')}
+      </dl>
+      <p class="help">« À vérifier » : information absente d'acceslibre et d'OpenStreetMap. Les avis « J'ai testé sur place » la complètent.</p>`;
+}
+
+// Bloc « Sources & fraîcheur » : chaque source, son statut et sa date
+function sourcesHtml(r) {
+  const list = restoSources(r);
+  return `
+      <h4 class="sub-h">Sources &amp; fraîcheur</h4>
+      <ul class="src-list">
+        ${list.map((x) => `<li class="${SRC[x.src].cls}"><span class="src-ico" aria-hidden="true">${SRC[x.src].ico}</span>
+          <span><strong>${SRC[x.src].txt}</strong> · ${esc(x.note)}${x.dateTxt ? ` · <span class="src-date">${esc(x.dateTxt)}</span>` : ''}
+          ${x.url ? ` · <a href="${esc(x.url)}" target="_blank" rel="noopener">voir<span class="sr-only"> la source ${SRC[x.src].txt} (nouvel onglet)</span></a>` : ''}</span></li>`).join('')}
+        ${list.some((x) => x.src === 'communaute') ? '' : '<li class="src-none"><span class="src-ico" aria-hidden="true">✅</span><span><strong>Communauté</strong> · aucun test sur place pour l\'instant</span></li>'}
+      </ul>`;
+}
+
 function restoSheet(r) {
   const t = RTYPES[r.rtype] || RTYPES.restaurant;
   const a = r.a11y || {};
@@ -2235,19 +2351,17 @@ function restoSheet(r) {
       <dl class="truth">
         ${row('♿ Entrée en fauteuil', entryBadge)}
         ${a.notes?.length ? row('🚪 Détail de l\'entrée', esc(capitalize(a.notes.join(' · ')))) : ''}
-        ${a.width ? row('📏 Largeur de passage', `${a.width} cm ${a.width >= 80 ? '<span class="badge ok">OK</span>' : a.width >= 77 ? '<span class="badge warn">juste</span>' : '<span class="badge no">étroit</span>'}`) : ''}
         ${r.source !== 'osm' ? row('🍽 Salle sans marche', tri(a.inside)) : ''}
-        ${row('🚻 Toilettes adaptées', a.wc === 'aucun' ? '<span class="badge info">Pas de toilettes</span>' : tri(a.wc))}
-        ${r.source !== 'osm' ? row('🅿️ Parking PMR', tri(a.parking)) : ''}
         ${row('🏅 Niveau de confiance', trustOf(r) === 'communaute' ? trustBadge(r) : r.source !== 'osm'
           ? '<span class="badge trust-community">🏛 Déclaré sur acceslibre</span>' : '<span class="badge warn">❓ OpenStreetMap, non vérifié</span>')}
       </dl>
+      ${pmrCriteriaHtml(r)}
       ${a.warns?.length ? `<p class="help resto-warn">⚠️ ${esc(a.warns.join(' · '))}</p>` : ''}
       ${extras.length ? `<ul class="resto-extras">${extras.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
       ${r.wheelNote ? `<p class="help">📝 ${esc(r.wheelNote)}</p>` : ''}
       ${confirmHtml(r)}
-      <p class="help">Sources : ${r.source !== 'osm' ? 'acceslibre (base nationale de l\'accessibilité, data.gouv.fr)' : ''}${r.source === 'mix' ? ' et ' : ''}${r.source !== 'acceslibre' ? 'OpenStreetMap' : ''}.
-        Une info fausse ou manquante ?</p>
+      ${sourcesHtml(r)}
+      <p class="help">Une info fausse ou manquante ?</p>
       <div class="actions-row">
         ${r.alUrl ? `<a class="btn btn-ghost" href="${esc(r.alUrl)}" target="_blank" rel="noopener">🏛 Fiche complète acceslibre<span class="sr-only"> (nouvel onglet)</span></a>`
           : `<a class="btn btn-ghost" href="https://acceslibre.beta.gouv.fr/contrib/start/" target="_blank" rel="noopener">🏛 Ajouter sur acceslibre<span class="sr-only"> (nouvel onglet)</span></a>`}
@@ -3209,7 +3323,7 @@ function activeFilterBox() {
 
 function activeFilterCount() {
   if (!$('#panel-balades').hidden) return (state.equip !== 'all') + state.walkFavOnly;
-  if (!$('#panel-restos').hidden) return (state.rType !== 'all') + (state.rLevel !== 'all') + state.rFlags.size + (state.rCuisine !== 'all') + Boolean(state.rQuery);
+  if (!$('#panel-restos').hidden) return (state.rType !== 'all') + (state.rLevel !== 'all') + (state.rAccess !== 'all') + state.rFlags.size + (state.rCuisine !== 'all') + Boolean(state.rQuery);
   return sortiesFilterCount();
 }
 
@@ -3665,6 +3779,11 @@ function bind() {
     const f = chip.dataset.rflag;
     state.rFlags.has(f) ? state.rFlags.delete(f) : state.rFlags.add(f);
     chip.setAttribute('aria-pressed', String(state.rFlags.has(f)));
+    renderRestos();
+  }));
+  $$('.chip[data-raccess]').forEach((chip) => chip.addEventListener('click', () => {
+    state.rAccess = chip.dataset.raccess;
+    $$('.chip[data-raccess]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
     renderRestos();
   }));
   $('#r-cuisine').addEventListener('change', (e) => { state.rCuisine = e.target.value; renderRestos(); });
