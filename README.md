@@ -20,6 +20,11 @@ L'application fonctionne immédiatement en **mode démo** (6 sorties + 3 balades
 
 Les événements OpenAgenda sont filtrés avec `accessibility[]=mi`, `city[]=<ville>` et `relative[]=current|upcoming`.
 
+## Restaurants (onglet Restos)
+- Accessibilité : **acceslibre** (base nationale des ERP, ministère de la Transition écologique), lue sans clé via l'API tabulaire de data.gouv.fr (`ACCESLIBRE_RID` dans `app.js` ; si data.gouv remplace le fichier, l'app retrouve seule le nouveau).
+- Cuisine, horaires, téléphone, terrasse, végé : **OpenStreetMap** (Overpass). Les deux sources sont fusionnées par nom et position.
+- `data/restos-angers.json` : copie OSM (5 km autour du centre d'Angers) pour un affichage immédiat, régénérée le 12/12/2026.
+
 ## Supabase (optionnel)
 Exécutez `supabase.sql` dans le SQL Editor de Supabase, puis renseignez les deux constantes. Sans ces réglages, toutes les données restent dans le `localStorage` de l'appareil.
 

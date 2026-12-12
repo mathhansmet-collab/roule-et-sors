@@ -2030,6 +2030,7 @@ function renderRestos() {
   if (!box) return;
   const where = state.rCenter ? 'ma position' : state.city;
   $('#restos-where').textContent = where;
+  $('#restos-src').textContent = `Sources : ${restoSourcesLine()}`;
   if (state.restosStatus === 'loading' && !state.restos.length && !state.rFlags.has('fav')) {
     box.innerHTML = '<div class="skeleton short"></div><div class="skeleton short"></div><div class="skeleton short"></div>';
     $('#restos-count').textContent = 'Recherche des restaurants et de leur accessibilité…';
@@ -2049,7 +2050,6 @@ function renderRestos() {
   const ok = list.filter((r) => restoLevel(r) === 'ok').length;
   const wc = list.filter((r) => r.a11y?.wc === 'oui').length;
   $('#restos-count').textContent = `${list.length} restaurant${list.length > 1 ? 's' : ''} · ♿ ${ok} accessible${ok > 1 ? 's' : ''} · 🚻 ${wc} avec WC adapté${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
-  $('#restos-src').textContent = `Sources : ${restoSourcesLine()}`;
   if (state.rView === 'map') renderRestosMap(list);
 }
 
