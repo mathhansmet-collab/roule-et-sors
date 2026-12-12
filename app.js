@@ -2019,7 +2019,8 @@ async function loadRestos(force = false) {
   if (!center) { state.restosStatus = 'error'; state.restosErr = 'Ville introuvable'; renderRestos(); return; }
   state.rOrigin = center;
   acceslibreExportDate().then((d) => { state.alDate = d; });
-  const key = `restos:${center.lat.toFixed(3)},${center.lon.toFixed(3)}:${km}`;
+  // restos2 : format avec type d'accès et dates de source (le cache v1 n'a pas ces champs)
+  const key = `restos2:${center.lat.toFixed(3)},${center.lon.toFixed(3)}:${km}`;
   const cached = await IDB.get(key).catch(() => null);
   if (run !== restoRun) return;
   if (!force && cached && Date.now() - cached.t < RESTO_CACHE_HOURS * 3600e3) {
