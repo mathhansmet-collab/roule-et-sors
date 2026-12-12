@@ -147,3 +147,54 @@ update public.rs_items set
   billetterie_url = case when data->>'ticketUrl' ~* '^https?://[^[:space:]<>"'']+$' and char_length(data->>'ticketUrl') <= 500 then data->>'ticketUrl' end,
   gratuit_accompagnant = coalesce((data #>> '{pmr,companionFree}')::boolean, false)
 where kind = 'event' and tarif is null and billetterie_url is null and gratuit_accompagnant = false;
+
+-- =====================================================================
+-- Score de fraîcheur : last_verified_at + confirmations_count
+-- Relançable sans risque.
+-- =====================================================================
+alter table public.rs_items
+  add column if not exists last_verified_at timestamptz,
+  add column if not exists confirmations_count integer not null default 0;
+
+do $$ begin
+  alter table public.rs_items add constraint rs_items_confirmations_count_ok check (confirmations_count >= 0);
+exception when duplicate_object then null; end $$;
+
+-- Une fiche publiée part toujours de zéro (le client ne peut pas s'attribuer de confirmations)
+create or replace function public.rs_items_fresh_defaults() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  new.confirmations_count := 0;
+  new.last_verified_at := null;
+  return new;
+end $$;
+drop trigger if exists rs_items_fresh_defaults on public.rs_items;
+create trigger rs_items_fresh_defaults before insert on public.rs_items
+  for each row execute function public.rs_items_fresh_defaults();
+
+-- Chaque confirmation met à jour la fiche communautaire correspondante (identifiant client « sb-<uuid> »)
+create or replace function public.rs_confirmations_bump() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.item_id like 'sb-%' then
+    update public.rs_items
+       set confirmations_count = confirmations_count + 1,
+           last_verified_at = greatest(coalesce(last_verified_at, new.created_at), new.created_at)
+     where 'sb-' || id::text = new.item_id;
+  end if;
+  return new;
+end $$;
+drop trigger if exists rs_confirmations_bump on public.rs_confirmations;
+create trigger rs_confirmations_bump after insert on public.rs_confirmations
+  for each row execute function public.rs_confirmations_bump();
+
+-- Reprise des confirmations déjà enregistrées
+update public.rs_items i set confirmations_count = s.n, last_verified_at = s.last
+  from (select item_id, count(*)::int n, max(created_at) last from public.rs_confirmations group by item_id) s
+ where s.item_id = 'sb-' || i.id::text;
+
+-- Statistiques pour TOUTES les fiches (événements OpenAgenda, lieux OSM, restaurants, balades…)
+create or replace view public.rs_item_stats with (security_invoker = true) as
+  select item_id, count(*)::int as confirmations_count, max(created_at) as last_verified_at
+    from public.rs_confirmations group by item_id;
+grant select on public.rs_item_stats to anon, authenticated;

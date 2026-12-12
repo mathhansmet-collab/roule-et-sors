@@ -303,7 +303,7 @@ const Store = {
   async listItems() {
     if (this.backend === 'supabase') {
       const { data, error } = await this.sb.from('rs_items')
-        .select('id, kind, data, created_at, tarif, billetterie_url, gratuit_accompagnant')
+        .select('*')
         .order('created_at', { ascending: false }).limit(500);
       if (!error) return data.map(fromRow);
       console.warn('[Supabase] lecture', error);
@@ -324,11 +324,28 @@ const Store = {
     return id;
   },
 
+  // Confirmations « testé sur place » : nombre + date de la dernière (score de fraîcheur).
+  // Supabase : vue rs_item_stats (item_id, confirmations_count, last_verified_at) ; repli sur la table brute.
+  last: {}, // item_id → date ISO de la dernière confirmation
   async confirmations() {
     if (this.backend === 'supabase') {
-      const { data, error } = await this.sb.from('rs_confirmations').select('item_id').limit(10000);
-      if (!error) return data.reduce((acc, r) => ((acc[r.item_id] = (acc[r.item_id] || 0) + 1), acc), {});
+      const v = await this.sb.from('rs_item_stats').select('item_id, confirmations_count, last_verified_at').limit(10000);
+      if (!v.error) {
+        this.last = Object.fromEntries(v.data.map((r) => [r.item_id, r.last_verified_at]));
+        return Object.fromEntries(v.data.map((r) => [r.item_id, r.confirmations_count]));
+      }
+      const { data, error } = await this.sb.from('rs_confirmations').select('item_id, created_at').limit(10000);
+      if (!error) {
+        const n = {}, last = {};
+        for (const r of data) {
+          n[r.item_id] = (n[r.item_id] || 0) + 1;
+          if (!last[r.item_id] || r.created_at > last[r.item_id]) last[r.item_id] = r.created_at;
+        }
+        this.last = last;
+        return n;
+      }
     }
+    this.last = ls.get('rs:confirmDates', {});
     return ls.get('rs:confirmations', {});
   },
 
@@ -369,6 +386,7 @@ const Store = {
       const c = ls.get('rs:confirmations', {});
       c[id] = (c[id] || 0) + 1;
       ls.set('rs:confirmations', c);
+      ls.set('rs:confirmDates', { ...ls.get('rs:confirmDates', {}), [id]: new Date().toISOString() });
     }
     ls.set('rs:myVotes', [...ls.get('rs:myVotes', []), id]);
     return true;
@@ -574,7 +592,41 @@ state.pStyles = state.styles;
 
 const isDemoMode = () => !OPENAGENDA_API_KEY || !OPENAGENDA_AGENDA_UID;
 
-function confirmCount(item) { return (item.seedConfirmations || 0) + (state.confirmations[item.id] || 0); }
+function confirmCount(item) {
+  // fiches Supabase : colonne confirmations_count en secours si la vue de stats n'est pas lisible
+  return (item.seedConfirmations || 0) + Math.max(state.confirmations[item.id] || 0, item.confirmationsCount || 0);
+}
+
+/* ---- Score de fraîcheur : « 🏅 Vérifié il y a 2 mois · 3 confirmations » ---- */
+function lastVerifiedOf(item) {
+  const d = Store.last[item.id] || item.lastVerifiedAt;
+  const t = d ? new Date(d) : null;
+  return t && !Number.isNaN(+t) ? t : null;
+}
+function agoText(d) {
+  const days = Math.floor((Date.now() - d) / 864e5);
+  if (days < 1) return 'aujourd\'hui';
+  if (days < 2) return 'hier';
+  if (days < 31) return `il y a ${days} jours`;
+  const months = Math.floor(days / 30.44);
+  if (months < 12) return `il y a ${months} mois`;
+  const years = Math.floor(months / 12);
+  return `il y a ${years} an${years > 1 ? 's' : ''}`;
+}
+// fresh ≤ 6 mois · aging ≤ 18 mois (à revérifier) · stale au-delà
+function freshness(item) {
+  const n = confirmCount(item), last = lastVerifiedOf(item);
+  const months = last ? (Date.now() - last) / (30.44 * 864e5) : null;
+  const level = months == null ? (n ? 'fresh' : 'none') : months <= 6 ? 'fresh' : months <= 18 ? 'aging' : 'stale';
+  return { n, last, level };
+}
+function freshnessBadge(item) {
+  const { n, last, level } = freshness(item);
+  if (!n) return '';
+  const cls = { fresh: 'trust-community', aging: 'warn', stale: 'no' }[level];
+  const txt = `${last ? `Vérifié ${agoText(last)}` : 'Testé en fauteuil'} · ${n} confirmation${n > 1 ? 's' : ''}${level === 'stale' ? ' · à revérifier' : ''}`;
+  return `<span class="badge ${cls}"${last ? ` title="Dernière confirmation : ${esc(last.toLocaleDateString('fr-FR'))}"` : ''}><span aria-hidden="true">🏅</span> ${esc(txt)}</span>`;
+}
 function trustOf(item) { return confirmCount(item) >= CONFIRMATIONS_FOR_COMMUNITY_BADGE ? 'communaute' : 'organisateur'; }
 
 function allWalks() {
@@ -609,7 +661,7 @@ const TRI = {
 function triBadge(v) { const t = TRI[v] || TRI.averifier; return `<span class="badge ${t.cls}"><span aria-hidden="true">${t.ico}</span> ${t.txt}</span>`; }
 
 function trustBadge(item, { inSheet = false } = {}) {
-  if (trustOf(item) === 'communaute') return `<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil par la communauté</span>`;
+  if (trustOf(item) === 'communaute') return freshnessBadge(item);
   // Rien de déclaré (événement OpenAgenda sans critère, lieu OSM) : pas de badge « organisateur » trompeur
   if (item.source === 'geotrek') return `<span class="badge trust-community"><span aria-hidden="true">🏛</span> Vérifié par ${esc(item.producer)}</span>`;
   if (item.source === 'osm-trail') return `<span class="badge info"><span aria-hidden="true">🤖</span> Évaluation auto (OpenStreetMap)</span>`;
@@ -2022,7 +2074,7 @@ function restoBadges(r, { inSheet = false } = {}) {
   if (r.terrace) b.push('<span class="badge info"><span aria-hidden="true">🌤</span> Terrasse</span>');
   if (r.vegan) b.push('<span class="badge info"><span aria-hidden="true">🥦</span> Végétalien</span>');
   else if (r.veg) b.push('<span class="badge info"><span aria-hidden="true">🌱</span> Végétarien</span>');
-  if (trustOf(r) === 'communaute') b.push('<span class="badge trust-community"><span aria-hidden="true">🏅</span> Testé en fauteuil</span>');
+  if (trustOf(r) === 'communaute') b.push(freshnessBadge(r));
   else if (r.source !== 'osm') b.push('<span class="badge trust-community"><span aria-hidden="true">🏛</span> acceslibre</span>');
   else if (inSheet) b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Pas encore vérifié</span>');
   return b.map(li).join('');
@@ -2228,7 +2280,7 @@ function confirmHtml(item) {
   const voted = Store.hasVoted(item.id);
   return `
   <div class="confirm-box">
-    <span><strong>${n}</strong> confirmation${n > 1 ? 's' : ''} sur place en fauteuil</span>
+    <span><strong>${n}</strong> confirmation${n > 1 ? 's' : ''} sur place en fauteuil${(() => { const l = lastVerifiedOf(item); return l ? ` · dernière ${esc(agoText(l))}` : ''; })()}</span>
     <button type="button" class="btn ${voted ? 'btn-ghost' : 'btn-primary'}" data-act="confirm" ${voted ? 'aria-disabled="true"' : ''}>
       ${voted ? '✔ Vous avez confirmé' : '✅ Infos confirmées sur place'}
     </button>
@@ -2253,7 +2305,8 @@ function eventColumns(kind, d) {
 
 function fromRow(r) {
   const d = r.data || {};
-  const item = { ...d, id: `sb-${r.id}`, kind: r.kind, source: 'user' };
+  const item = { ...d, id: `sb-${r.id}`, kind: r.kind, source: 'user',
+    confirmationsCount: r.confirmations_count || 0, lastVerifiedAt: r.last_verified_at || null };
   if (r.kind === 'event') {
     item.price = r.tarif ?? d.price ?? '';
     item.ticketUrl = r.billetterie_url ?? d.ticketUrl ?? '';
@@ -3359,6 +3412,44 @@ function showErrors(form, errors) {
   box.focus();
 }
 
+/* ---- Anti-doublon : fiches existantes de la même ville au nom proche (saisie en temps réel) ---- */
+const DUP_STOP = new Set(['le', 'la', 'les', 'l', 'de', 'du', 'des', 'd', 'et', 'a', 'au', 'aux', 'bar', 'restaurant', 'resto', 'cafe', 'salle', 'balade', 'concert', 'soiree']);
+const dupTokens = (t) => norm(t).replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 1 && !DUP_STOP.has(w));
+function duplicateCandidates(title, city, kind = 'event') {
+  const q = norm(title).replace(/[^a-z0-9]+/g, ' ').trim();
+  const qt = dupTokens(title);
+  if (q.length < 3 || !qt.length) return [];
+  const sameCity = (it) => !it.city || !city || norm(it.city) === norm(city);
+  // Même type de fiche : une soirée « Concert au Chabada » n'est pas un doublon du lieu « Le Chabada »
+  const pool = kind === 'walk' ? allWalks() : [...state.userItems.filter((i) => i.kind === 'event'), ...state.events];
+  const seen = new Set(), out = [];
+  for (const it of pool) {
+    if (!it?.title || seen.has(it.id) || !sameCity(it)) continue;
+    const t = norm(it.title).replace(/[^a-z0-9]+/g, ' ').trim();
+    const tt = dupTokens(it.title);
+    const common = qt.filter((w) => tt.includes(w)).length;
+    const score = t === q ? 3 : (t.includes(q) || (q.includes(t) && t.length > 3)) ? 2 : common && common >= Math.min(qt.length, tt.length) ? 1 : 0;
+    if (score) { seen.add(it.id); out.push({ it, score }); }
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 3).map((x) => x.it);
+}
+let dupList = [];
+function renderDuplicates() {
+  const box = $('#dup-alert');
+  if (!box) return;
+  const kind = $('#add-form input[name="kind"]:checked')?.value || 'event';
+  dupList = duplicateCandidates($('#f-title').value, $('#f-city').value || state.city, kind);
+  box.hidden = !dupList.length;
+  if (!dupList.length) { box.innerHTML = ''; return; }
+  const kindLabel = { event: 'sortie', walk: 'balade', place: 'lieu', resto: 'restaurant' };
+  box.innerHTML = `<p><strong>⚠️ Ce lieu existe déjà ?</strong></p><ul>${dupList.map((it) => {
+    const k = kindOf(it);
+    return `<li><span>${esc(it.title)} <small>(${kindLabel[k] || 'fiche'}${it.city ? ` · ${esc(it.city)}` : ''})</small></span>
+      <a class="btn btn-ghost" href="#${k}/${encodeURIComponent(it.id)}">Vérifier la fiche existante</a></li>`;
+  }).join('')}</ul>
+    <label class="check"><input type="checkbox" id="dup-ok"> Ce n'est pas le même lieu, je publie ma fiche</label>`;
+}
+
 async function onSubmit(ev) {
   ev.preventDefault();
   const form = ev.target;
@@ -3373,6 +3464,8 @@ async function onSubmit(ev) {
   if (kind === 'event' && v('ticket') && !ticketUrl(v('ticket'))) errors.push(['ticket', 'Le lien billetterie doit être une adresse web complète (https://…)']);
   if (kind === 'walk' && !(+v('distance') > 0)) errors.push(['distance', 'Indiquez la distance en km']);
   if (kind === 'walk' && v('slope') === '') errors.push(['slope', 'Indiquez la pente maximale']);
+  renderDuplicates();
+  if (dupList.length && !$('#dup-ok')?.checked) errors.push(['title', 'Une fiche au nom proche existe déjà : vérifiez-la, ou cochez « Ce n\'est pas le même lieu »']);
   showErrors(form, errors);
   if (errors.length) return;
 
@@ -3402,7 +3495,7 @@ async function onSubmit(ev) {
 
     state.userItems = await Store.listItems();
     state.confirmations = await Store.confirmations();
-    form.reset();
+    form.reset(); renderDuplicates();
     $('#f-city').value = state.city;
     setKind('event');
     $('#coords-status').textContent = 'La position sert au bouton « Y aller avec GPS PMR ».';
@@ -3605,6 +3698,11 @@ function bind() {
   $$('input[name="kind"]').forEach((r) => r.addEventListener('change', () => setKind(r.value)));
   $('#verify-search').addEventListener('input', renderVerify);
   $('#add-form').addEventListener('submit', onSubmit);
+  let dupTimer;
+  const dupSoon = () => { clearTimeout(dupTimer); dupTimer = setTimeout(renderDuplicates, 200); };
+  $('#f-title').addEventListener('input', dupSoon);
+  $('#f-city').addEventListener('input', dupSoon);
+  $$('#add-form input[name="kind"]').forEach((r) => r.addEventListener('change', dupSoon));
   $('#form-errors').addEventListener('click', (e) => {
     const a = e.target.closest('[data-focus]');
     if (a) { e.preventDefault(); $('#add-form').elements[a.dataset.focus]?.focus(); }

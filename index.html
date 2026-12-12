@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=27">
+  <link rel="stylesheet" href="style.css?v=28">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -286,7 +286,8 @@
 
         <div class="field">
           <label for="f-title" class="label">Nom <span aria-hidden="true">*</span></label>
-          <input id="f-title" name="title" required maxlength="120" autocomplete="off">
+          <input id="f-title" name="title" required maxlength="120" autocomplete="off" aria-describedby="dup-alert">
+          <div id="dup-alert" class="dup-alert" role="status" aria-live="polite" hidden></div>
         </div>
 
         <div class="field-row">
@@ -482,6 +483,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=27" type="module"></script>
+  <script src="app.js?v=28" type="module"></script>
 </body>
 </html>

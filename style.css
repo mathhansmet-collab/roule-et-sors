@@ -707,3 +707,11 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 /* Passerelle GPS PMR : choix du fauteuil transmis */
 .ask-profile { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 14px; font-weight: 700; }
 .ask-profile select { min-height: var(--tap); flex: 1 1 auto; max-width: 260px; }
+
+/* Anti-doublon (onglet Proposer) */
+.dup-alert { margin-top: 8px; padding: 12px 14px; border-radius: 14px; border: 1px solid #ffb703; background: rgba(255, 183, 3, .1); }
+.dup-alert p { margin: 0 0 6px; }
+.dup-alert ul { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.dup-alert li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dup-alert .btn { min-height: var(--tap); }
+[data-theme="light"] .dup-alert, [data-theme="sun"] .dup-alert { border-color: #8a5a00; background: #fff4d6; }
