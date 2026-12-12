@@ -281,3 +281,46 @@ create view public.rs_item_stats with (security_invoker = true) as
           select item_id, created_at from public.rs_avis where entree is distinct from false) x
    group by item_id;
 grant select on public.rs_item_stats to anon, authenticated;
+
+-- =====================================================================
+-- Avis terrain : détails pratiques (type de menu, ambiance sonore, table PMR réservable)
+-- Relançable sans risque.
+-- =====================================================================
+alter table public.rs_avis
+  add column if not exists menu text[],
+  add column if not exists ambiance text,
+  add column if not exists table_pmr boolean;
+do $$ begin
+  alter table public.rs_avis add constraint rs_avis_menu_ok
+    check (menu is null or (menu <@ array['qr', 'papier', 'grands-caracteres', 'braille']::text[] and cardinality(menu) <= 4));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.rs_avis add constraint rs_avis_ambiance_ok check (ambiance is null or ambiance in ('calme', 'modere', 'anime'));
+exception when duplicate_object then null; end $$;
+-- « Au moins une réponse » doit aussi accepter un avis qui ne porte que sur ces détails
+alter table public.rs_avis drop constraint if exists rs_avis_check;
+alter table public.rs_avis drop constraint if exists rs_avis_au_moins_une_reponse;
+alter table public.rs_avis add constraint rs_avis_au_moins_une_reponse check (
+  entree is not null or wc_sans_aide is not null or circulation is not null or terrasse_sans_ressaut is not null
+  or porte_wc_cm is not null or sous_table_cm is not null or char_length(coalesce(commentaire, '')) > 0
+  or cardinality(coalesce(menu, '{}')) > 0 or ambiance is not null or table_pmr is not null);
+
+-- Seul un avis « entrée praticable : oui » vaut confirmation (un avis qui ne parle que du menu ne confirme rien)
+create or replace function public.rs_avis_bump() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.entree is true then
+    perform public.rs_confirmations_bump_item(new.item_id, new.created_at);
+  end if;
+  return new;
+end $$;
+create or replace view public.rs_item_stats with (security_invoker = true) as
+  select item_id,
+         count(*)::int as confirmations_count,
+         max(created_at) as last_verified_at,
+         count(*) filter (where created_at > now() - interval '90 days')::int as recent_90j
+    from (select item_id, created_at from public.rs_confirmations
+          union all
+          select item_id, created_at from public.rs_avis where entree is true) x
+   group by item_id;
+grant select on public.rs_item_stats to anon, authenticated;

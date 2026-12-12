@@ -21,7 +21,7 @@
 
   <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=34">
+  <link rel="stylesheet" href="style.css?v=35">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
@@ -246,6 +246,8 @@
           <button type="button" class="chip" data-rflag="terrace" aria-pressed="false">🌤 Terrasse</button>
           <button type="button" class="chip" data-rflag="veg" aria-pressed="false">🌱 Végétarien</button>
           <button type="button" class="chip" data-rflag="vegan" aria-pressed="false">🥦 Végétalien</button>
+          <button type="button" class="chip" data-rflag="calm" aria-pressed="false">🤫 Calme</button>
+          <button type="button" class="chip" data-rflag="tablepmr" aria-pressed="false">♿ Table PMR réservable</button>
           <button type="button" class="chip" data-rflag="fav" aria-pressed="false">⭐ Favoris</button>
         </div>
         <p class="fgroup" id="raccess-h">Type d'entrée</p>
@@ -387,6 +389,14 @@
             <label><input type="radio" name="toilets" value="averifier" checked> À vérifier</label>
           </fieldset>
           <label class="check"><input type="checkbox" name="companion"> 🤝 Entrée gratuite pour l'accompagnant</label>
+          <fieldset class="field radios">
+            <legend class="label">🔊 Ambiance sonore, affluence</legend>
+            <label><input type="radio" name="ambiance" value="calme"> 🤫 Calme</label>
+            <label><input type="radio" name="ambiance" value="modere"> 🙂 Modéré</label>
+            <label><input type="radio" name="ambiance" value="anime"> 🎉 Animé</label>
+            <label><input type="radio" name="ambiance" value="" checked> Je ne sais pas</label>
+          </fieldset>
+          <label class="check"><input type="checkbox" name="pmr_booking"> ♿ Place PMR réservable à l'avance</label>
         </div>
 
         <!-- Champs spécifiques : balade -->
@@ -551,7 +561,7 @@
           </div>
         </fieldset>
         <details class="avis-more">
-          <summary>📏 Ajouter des mesures (facultatif)</summary>
+          <summary>📏 Plus de détails : mesures, menu, ambiance (facultatif)</summary>
         <fieldset class="yn">
           <legend>Terrasse accessible sans ressaut ni marche ?</legend>
           <div class="yn-opts">
@@ -570,6 +580,31 @@
               <input id="av-table" name="sous_table" type="number" inputmode="numeric" min="40" max="120" step="1" placeholder="ex. 72">
             </div>
           </div>
+          <fieldset class="yn">
+            <legend>Type de menu proposé (plusieurs choix possibles)</legend>
+            <div class="yn-opts multi">
+              <input type="checkbox" id="av-menu-qr" name="menu" value="qr"><label for="av-menu-qr">📱 QR code</label>
+              <input type="checkbox" id="av-menu-papier" name="menu" value="papier"><label for="av-menu-papier">📄 Carte papier</label>
+              <input type="checkbox" id="av-menu-gc" name="menu" value="grands-caracteres"><label for="av-menu-gc">🔠 Grands caractères</label>
+              <input type="checkbox" id="av-menu-braille" name="menu" value="braille"><label for="av-menu-braille">⠿ Braille</label>
+            </div>
+          </fieldset>
+          <fieldset class="yn">
+            <legend>Niveau sonore, affluence habituelle</legend>
+            <div class="yn-opts">
+              <input type="radio" id="av-amb-calme" name="ambiance" value="calme"><label for="av-amb-calme">🤫 Calme</label>
+              <input type="radio" id="av-amb-modere" name="ambiance" value="modere"><label for="av-amb-modere">🙂 Modéré</label>
+              <input type="radio" id="av-amb-anime" name="ambiance" value="anime"><label for="av-amb-anime">🎉 Animé</label>
+            </div>
+          </fieldset>
+          <fieldset class="yn">
+            <legend>Table PMR réservable à l'avance ?</legend>
+            <div class="yn-opts">
+              <input type="radio" id="av-table_pmr-oui" name="table_pmr" value="oui"><label for="av-table_pmr-oui">👍 Oui</label>
+              <input type="radio" id="av-table_pmr-non" name="table_pmr" value="non"><label for="av-table_pmr-non">👎 Non</label>
+              <input type="radio" id="av-table_pmr-nsp" name="table_pmr" value=""><label for="av-table_pmr-nsp">Je ne sais pas</label>
+            </div>
+          </fieldset>
         </details>
         <div class="field">
           <label for="av-comment" class="label">Commentaire (facultatif)</label>
@@ -608,6 +643,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=34" type="module"></script>
+  <script src="app.js?v=35" type="module"></script>
 </body>
 </html>

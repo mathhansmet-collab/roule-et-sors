@@ -405,7 +405,7 @@ const Store = {
       const all = ls.get('rs:avis', []);
       all.unshift({ ...row, created_at: new Date().toISOString() });
       ls.set('rs:avis', all.slice(0, 500));
-      if (a.entree !== false) {
+      if (a.entree === true) { // seul un « oui » à l'entrée confirme l'accessibilité
         const c = ls.get('rs:confirmations', {}); c[id] = (c[id] || 0) + 1; ls.set('rs:confirmations', c);
         ls.set('rs:confirmDates', { ...ls.get('rs:confirmDates', {}), [id]: new Date().toISOString() });
       }
@@ -416,7 +416,7 @@ const Store = {
     if (this.backend === 'supabase') {
       const since = new Date(Date.now() - 730 * 864e5).toISOString(); // 2 ans d'avis
       const { data, error } = await this.sb.from('rs_avis')
-        .select('item_id, entree, wc_sans_aide, circulation, terrasse_sans_ressaut, porte_wc_cm, sous_table_cm, commentaire, created_at')
+        .select('item_id, entree, wc_sans_aide, circulation, terrasse_sans_ressaut, porte_wc_cm, sous_table_cm, commentaire, menu, ambiance, table_pmr, created_at')
         .gte('created_at', since).order('created_at', { ascending: false }).limit(5000);
       if (!error) return data;
     }
@@ -424,12 +424,17 @@ const Store = {
   },
 };
 
+/* Détails pratiques du quotidien */
+const MENU_TYPES = { qr: '📱 QR code', papier: '📄 Carte papier', 'grands-caracteres': '🔠 Grands caractères', braille: '⠿ Braille' };
+const AMBIANCES = { calme: '🤫 Calme', modere: '🙂 Modéré', anime: '🎉 Animé' };
+const OSM_RESERVATION = { yes: 'possible', required: 'obligatoire', recommended: 'conseillée', no: 'non' };
+
 /* Résumé des avis par fiche : majorité oui/non par question, dernière mesure, 3 derniers commentaires */
 const AVIS_Q = ['entree', 'wc_sans_aide', 'circulation', 'terrasse_sans_ressaut'];
 function summarizeAvis(rows) {
   const by = {};
   for (const r of rows) { // du plus récent au plus ancien
-    const s = by[r.item_id] ||= { count: 0, yes: {}, no: {}, comments: [], last: null, porteWcCm: null, sousTableCm: null };
+    const s = by[r.item_id] ||= { count: 0, yes: {}, no: {}, comments: [], last: null, porteWcCm: null, sousTableCm: null, menu: {}, amb: {} };
     s.count++;
     s.last ||= r.created_at;
     for (const q of AVIS_Q) {
@@ -438,6 +443,10 @@ function summarizeAvis(rows) {
     }
     s.porteWcCm ??= r.porte_wc_cm ?? null;
     s.sousTableCm ??= r.sous_table_cm ?? null;
+    (r.menu || []).forEach((m) => { if (MENU_TYPES[m]) s.menu[m] = (s.menu[m] || 0) + 1; });
+    if (AMBIANCES[r.ambiance]) s.amb[r.ambiance] = (s.amb[r.ambiance] || 0) + 1;
+    if (r.table_pmr === true) s.yes.table_pmr = (s.yes.table_pmr || 0) + 1;
+    if (r.table_pmr === false) s.no.table_pmr = (s.no.table_pmr || 0) + 1;
     if (r.commentaire && s.comments.length < 3) s.comments.push({ t: r.commentaire, at: r.created_at });
   }
   const major = (s, q) => ((s.yes[q] || 0) > (s.no[q] || 0) ? true : (s.no[q] || 0) > (s.yes[q] || 0) ? false : null);
@@ -445,6 +454,9 @@ function summarizeAvis(rows) {
     Object.assign(s, {
       entreeOk: major(s, 'entree'), wcSansAide: major(s, 'wc_sans_aide'),
       circulation: major(s, 'circulation'), terrasseSansRessaut: major(s, 'terrasse_sans_ressaut'),
+      tablePmr: major(s, 'table_pmr'),
+      ambiance: Object.entries(s.amb).sort((a, b) => b[1] - a[1])[0]?.[0] || null, // la plus citée
+      menus: Object.keys(MENU_TYPES).filter((m) => s.menu[m]),
     });
   }
   return by;
@@ -1965,6 +1977,7 @@ function mapOsmResto(el) {
     cuisineTxt: String(t.cuisine || '').replace(/_/g, ' ').replace(/;/g, ', '),
     veg: diet('vegetarian') || diet('vegan') || /vegetarian|vegan/.test(t.cuisine || ''),
     vegan: diet('vegan') || /vegan/.test(t.cuisine || '') || /vegan|v[eé]g[eé]talien/i.test(t.name || ''), terrace: t.outdoor_seating === 'yes', takeaway: ['yes', 'only'].includes(t.takeaway),
+    reservation: OSM_RESERVATION[t.reservation] || '',
     osmWheel: t.wheelchair || '', osmTs: el.timestamp ? String(el.timestamp).slice(0, 10) : null,
     osmWc: ['yes', 'designated'].includes(t['toilets:wheelchair']) ? true : t['toilets:wheelchair'] === 'no' ? false : null,
     osmTerrace: t.outdoor_seating === 'yes' ? true : t.outdoor_seating === 'no' ? false : null,
@@ -2001,7 +2014,7 @@ function mergeRestos(al, osm) {
       website: a.website || o.website, phone: o.phone, hours: o.hours, cuisineTxt: o.cuisineTxt,
       cuisines: [...new Set([...o.cuisines, ...a.cuisines])], veg: o.veg || a.veg, vegan: o.vegan || a.vegan,
       terrace: o.terrace, takeaway: o.takeaway, osmWheel: o.osmWheel, wheelNote: o.wheelNote,
-      osmTs: o.osmTs, osmWc: o.osmWc, osmTerrace: o.osmTerrace, osmSnap: o.osmSnap,
+      osmTs: o.osmTs, osmWc: o.osmWc, reservation: o.reservation, osmTerrace: o.osmTerrace, osmSnap: o.osmSnap,
       level: a.level === 'inconnu' ? o.level : a.level,
       a11y: { ...a.a11y, wc: a.a11y.wc ?? o.a11y.wc },
     };
@@ -2172,6 +2185,8 @@ function filteredRestos() {
   if (f.has('terrace')) list = list.filter((r) => r.terrace);
   if (f.has('veg')) list = list.filter((r) => r.veg || r.vegan);
   if (f.has('vegan')) list = list.filter((r) => r.vegan);
+  if (f.has('calm')) list = list.filter((r) => state.avisSummary?.[r.id]?.ambiance === 'calme');
+  if (f.has('tablepmr')) list = list.filter((r) => state.avisSummary?.[r.id]?.tablePmr === true);
   // Critères PMR fins
   if (state.rAccess !== 'all' || f.has('door80') || f.has('wcdoor80') || f.has('table70') || f.has('terrace0')) {
     list = list.filter((r) => {
@@ -2263,6 +2278,8 @@ function restoBadges(r, { inSheet = false } = {}) {
   if (r.vegan) b.push('<span class="badge info"><span aria-hidden="true">🥦</span> Végétalien</span>');
   else if (r.veg) b.push('<span class="badge info"><span aria-hidden="true">🌱</span> Végétarien</span>');
   if (trustOf(r) === 'communaute') b.push(freshnessBadge(r));
+  if (state.avisSummary?.[r.id]?.ambiance === 'calme') b.push('<span class="badge ok"><span aria-hidden="true">🤫</span> Calme</span>');
+  if (state.avisSummary?.[r.id]?.tablePmr === true) b.push('<span class="badge ok"><span aria-hidden="true">♿</span> Table PMR réservable</span>');
   if (state.avisSummary?.[r.id]?.entreeOk === false) b.push('<span class="badge warn"><span aria-hidden="true">⚠️</span> Entrée jugée difficile sur place</span>');
   restoSources(r).forEach((x) => { if (x.src !== 'communaute') b.push(`<span class="badge src ${SRC[x.src].cls}"><span aria-hidden="true">${SRC[x.src].ico}</span> ${SRC[x.src].txt}</span>`); });
   if (inSheet && r.source === 'osm' && trustOf(r) !== 'communaute') b.push('<span class="badge warn"><span aria-hidden="true">❓</span> Indicatif, pas encore vérifié</span>');
@@ -2506,6 +2523,26 @@ function avisBlockHtml(r) {
   </div>`;
 }
 
+// Détails pratiques : menu, ambiance sonore, table PMR réservable, réservation (OSM), appel direct
+function practicalHtml(r) {
+  const s = state.avisSummary?.[r.id];
+  const unk = '<span class="badge info">❓ À vérifier</span>';
+  const com = srcTag('communaute');
+  const menus = s?.menus?.length ? `${s.menus.map((m) => `<span class="badge ok">${MENU_TYPES[m]}</span>`).join(' ')} ${com}` : unk;
+  const amb = s?.ambiance ? `<span class="badge ${s.ambiance === 'anime' ? 'warn' : 'ok'}">${AMBIANCES[s.ambiance]}</span> ${com}` : unk;
+  const table = s?.tablePmr === true ? `<span class="badge ok">✅ Oui</span> ${com}` : s?.tablePmr === false ? `<span class="badge no">❌ Non</span> ${com}` : unk;
+  const phone = validPhone(r.phone);
+  return `
+      <h4 class="sub-h">🍴 Détails pratiques</h4>
+      <dl class="truth pmr-fine">
+        <div class="truth-row"><dt>📋 Menu</dt><dd>${menus}</dd></div>
+        <div class="truth-row"><dt>🔊 Ambiance sonore habituelle</dt><dd>${amb}</dd></div>
+        <div class="truth-row"><dt>♿ Table PMR réservable</dt><dd>${table}</dd></div>
+        ${r.reservation ? `<div class="truth-row"><dt>📅 Réservation</dt><dd><span class="badge info">${esc(capitalize(r.reservation))}</span> ${srcTag('osm')}</dd></div>` : ''}
+      </dl>
+      ${phone ? `<a class="btn btn-primary btn-block resto-call" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 Appeler pour réserver une table PMR · ${esc(phone)}</a>` : ''}`;
+}
+
 /* ---- Micro-modale « J'ai testé sur place » ---- */
 let avisItem = null;
 function openAvis(item) {
@@ -2528,6 +2565,9 @@ async function onAvisSubmit(ev) {
     entree: yn('entree'), wc_sans_aide: yn('wc'), circulation: yn('circulation'),
     terrasse_sans_ressaut: yn('terrasse'), porte_wc_cm: num('porte_wc', 40, 200), sous_table_cm: num('sous_table', 40, 120),
     commentaire: form.elements.commentaire.value.trim().slice(0, 280) || null,
+    menu: (() => { const m = [...form.querySelectorAll('input[name="menu"]:checked')].map((x) => x.value).filter((x) => MENU_TYPES[x]); return m.length ? m : null; })(),
+    ambiance: AMBIANCES[form.elements.ambiance.value] ? form.elements.ambiance.value : null,
+    table_pmr: yn('table_pmr'),
   };
   if (Object.values(a).every((v) => v === null)) {
     $('#avis-error').hidden = false;
@@ -2787,6 +2827,7 @@ function restoSheet(r) {
       ${a.warns?.length ? `<p class="help resto-warn">⚠️ ${esc(a.warns.join(' · '))}</p>` : ''}
       ${extras.length ? `<ul class="resto-extras">${extras.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
       ${r.wheelNote ? `<p class="help">📝 ${esc(r.wheelNote)}</p>` : ''}
+      ${practicalHtml(r)}
       ${avisBlockHtml(r)}
       ${sourcesHtml(r)}
       <p class="help">Une info fausse ou manquante ?</p>
@@ -2946,6 +2987,8 @@ function eventSheet(e) {
         <div class="truth-row"><dt>👁 Visibilité scène / plateforme PMR</dt><dd>${triBadge(e.pmr?.stage)}</dd></div>
         <div class="truth-row"><dt>🚻 Toilettes PMR ouvertes en soirée</dt><dd>${triBadge(e.pmr?.toilets)}</dd></div>
         <div class="truth-row"><dt>🎟 Tarif &amp; accompagnant</dt><dd class="dd-badges">${priceBadge(e, { inSheet: true })} ${companionBadge(e.pmr?.companionFree)}</dd></div>
+        ${AMBIANCES[e.practical?.ambiance] ? `<div class="truth-row"><dt>🔊 Ambiance sonore</dt><dd><span class="badge ${e.practical.ambiance === 'anime' ? 'warn' : 'ok'}">${AMBIANCES[e.practical.ambiance]}</span></dd></div>` : ''}
+        ${e.practical?.pmrBooking ? '<div class="truth-row"><dt>♿ Place PMR réservable</dt><dd><span class="badge ok">✅ Oui, à l\'avance</span></dd></div>' : ''}
         <div class="truth-row"><dt>🏅 Niveau de confiance</dt><dd>${trustBadge(e, { inSheet: true })}</dd></div>
       </dl>
       ${confirmHtml(e)}
@@ -4079,7 +4122,8 @@ async function onSubmit(ev) {
     };
     const data = kind === 'event'
       ? { ...common, category: v('category') || 'autre', start: new Date(v('date')).toISOString(), price: v('price').slice(0, 60), ticketUrl: ticketUrl(v('ticket')),
-          pmr: { stage: v('stage') || 'averifier', toilets: v('toilets') || 'averifier', companionFree: fd.get('companion') === 'on' ? true : null } }
+          pmr: { stage: v('stage') || 'averifier', toilets: v('toilets') || 'averifier', companionFree: fd.get('companion') === 'on' ? true : null },
+          practical: { ambiance: AMBIANCES[v('ambiance')] ? v('ambiance') : null, pmrBooking: fd.get('pmr_booking') === 'on' ? true : null } }
       : { ...common, distance: +v('distance'), slope: +v('slope'), surface: v('surface'), level: v('level'),
           benches: fd.get('benches') === 'on', wc: fd.get('wc') === 'on',
           parking: { label: v('parking') || 'Non renseignée' } };
