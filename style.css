@@ -715,3 +715,12 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 .dup-alert li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .dup-alert .btn { min-height: var(--tap); }
 [data-theme="light"] .dup-alert, [data-theme="sun"] .dup-alert { border-color: #8a5a00; background: #fff4d6; }
+
+/* Mini-profil altimétrique des cartes de balades */
+.mini-profile { display: block; width: 100%; height: 30px; margin: 6px 0 2px; overflow: visible; }
+.mini-profile .mp-area { fill: currentColor; opacity: .12; stroke: none; }
+.mini-profile line { stroke-width: 2.5; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.mini-profile .mp-ok { stroke: #2ecc71; }
+.mini-profile .mp-warn { stroke: #ffb703; }
+.mini-profile .mp-no { stroke: #e63946; stroke-width: 3.5; }
+.mini-profile .mp-gap { stroke: var(--text-dim); stroke-dasharray: 3 3; }

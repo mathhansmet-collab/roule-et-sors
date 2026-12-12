@@ -907,6 +907,7 @@ function walkCard(w) {
       <p class="card-cat">${w.source === 'osm-trail' || w.source === 'geotrek' ? `${w.emoji} ${esc(w.kindLabel)}` : '🌲 Balade'} · ${esc(w.city)}</p>
       <h2 class="card-title">${esc(w.title)}</h2>
       <p class="card-meta">${w.slope !== undefined && w.slope !== null && w.slope !== '' ? `Pente max ${esc(w.slope)} % · ` : ''}${esc(w.surface)}</p>
+      ${miniProfileSvg(w.id)}
       ${w.network ? `<p class="card-meta">${esc(w.network)}</p>` : ''}
       <ul class="badges" aria-label="Accessibilité">
         <li><span class="badge ${levelCls(w.level)}">${esc(lvl.short)}</span></li>
@@ -2677,6 +2678,43 @@ function profileStats(prof) {
 const slopeCls = (sl) => (sl == null ? 'gap' : sl > 8 ? 'no' : sl > 5 ? 'warn' : 'ok');
 const km2 = (m) => (m / 1000).toFixed(m < 10000 ? 2 : 1).replace('.', ',');
 
+// ---- Mini-profil des cartes de balades (SVG inline, sans librairie) ----
+// Après un premier calcul IGN dans la fiche, le profil est résumé en ≤ 48 points [distance m, altitude m, pente max %]
+// et gardé en localStorage (80 balades au plus) : la liste montre ensuite d'un coup d'œil où sont les pentes raides.
+const MINI_KEY = 'rs:minis';
+function saveMiniProfile(id, prof) {
+  const pts = prof.pts.filter((p) => p.z != null);
+  if (pts.length < 2) return;
+  const n = Math.min(48, pts.length), out = [];
+  for (let k = 0; k < n; k++) {
+    const i0 = Math.floor(k * (pts.length - 1) / n), i1 = Math.max(i0 + 1, Math.floor((k + 1) * (pts.length - 1) / n));
+    let sl = 0;
+    for (let i = i0 + 1; i <= i1; i++) sl = Math.max(sl, pts[i].slope || 0);
+    out.push([Math.round(pts[i1].d), Math.round(pts[i1].z), Math.round(sl * 10) / 10]);
+  }
+  out.unshift([Math.round(pts[0].d), Math.round(pts[0].z), 0]);
+  const all = ls.get(MINI_KEY, {});
+  delete all[id]; all[id] = out; // le plus récent en dernier
+  const keys = Object.keys(all);
+  keys.slice(0, Math.max(0, keys.length - 80)).forEach((k) => delete all[k]);
+  ls.set(MINI_KEY, all);
+}
+function miniProfileSvg(id) {
+  const m = ls.get(MINI_KEY, {})[id];
+  if (!m || m.length < 2) return '';
+  const W = 120, H = 30, d0 = m[0][0], d1 = m[m.length - 1][0] || 1;
+  const zs = m.map((p) => p[1]), zmin = Math.min(...zs), zmax = Math.max(...zs), span = Math.max(zmax - zmin, 15); // 15 m mini : le plat reste plat
+  const x = (d) => ((d - d0) / (d1 - d0 || 1) * W).toFixed(1);
+  const y = (z) => (H - 2 - (z - zmin) / span * (H - 4)).toFixed(1);
+  const area = `M0 ${H} ${m.map((p) => `L${x(p[0])} ${y(p[1])}`).join(' ')} L${W} ${H} Z`;
+  const segs = m.slice(1).map((p, i) => `<line class="mp-${slopeCls(p[2])}" x1="${x(m[i][0])}" y1="${y(m[i][1])}" x2="${x(p[0])}" y2="${y(p[1])}"/>`).join('');
+  const maxSl = Math.max(...m.map((p) => p[2]));
+  const steep = m.filter((p) => p[2] > 8).length;
+  return `<svg class="mini-profile" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
+    aria-label="Profil : pente max ${Math.round(maxSl)} %, dénivelé ${zmax - zmin} m${steep ? `, ${steep} passage${steep > 1 ? 's' : ''} raide${steep > 1 ? 's' : ''} (plus de 8 %)` : ''}">
+    <path class="mp-area" d="${area}"/>${segs}</svg>`;
+}
+
 // ---- Profil altimétrique interactif (SVG maison, aucune bibliothèque) ----
 function renderProfile(prof) {
   const box = $('#profile');
@@ -2984,6 +3022,7 @@ async function setupWalkSheet(item) {
     if (!prof) return noProfile('Profil indisponible (altimétrie IGN injoignable).');
     prof.stats = profileStats(prof);
     renderProfile(prof);
+    saveMiniProfile(id, prof); renderWalks(); // mini-courbe sur la carte de la liste
     const st = prof.stats;
     if ($('#trail-slope')) $('#trail-slope').textContent = `${Math.round(st.max)} %`;
     if ($('#trail-climb')) $('#trail-climb').textContent = `${Math.round(st.climb)} m`;
