@@ -30,11 +30,13 @@ const OPENAGENDA_AGENDA_UID = OPENAGENDA_AGENDA_UIDS[0];
 // [Maintenance 06/12/2026] Miroirs testés depuis le site : overpass-api.de ne répondait plus (délai dépassé),
 // private.coffee et dresel.systems répondaient en < 1 s. Ajout de dresel.systems (déjà utilisé par GPS PMR)
 // et mémorisation du dernier serveur qui a répondu (voir overpassOrder) pour ne plus attendre un serveur en panne.
+// [18/12/2026] Ordre revu d'après les mesures depuis le site : dresel.systems répond en ~4 s pour 475 restaurants,
+// overpass-api.de dépasse encore le délai (ERR_TIMED_OUT) : il passe en dernier.
 const OVERPASS_URLS = [
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter',
   'https://ovp.dresel.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
 ];
 // Ordre d'essai : le dernier serveur qui a répondu passe en tête (mémorisé 6 h dans localStorage).
 const OVERPASS_GOOD_KEY = 'rs:overpassGood';
@@ -287,19 +289,50 @@ const WALKS = [
 /* ---------------------------------------------------------------------
    5. STOCKAGE — localStorage par défaut, Supabase si configuré
    --------------------------------------------------------------------- */
+function miniSupabase(url, key) {
+  const H = { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
+  class Query {
+    constructor(table) { this.t = table; this.p = new URLSearchParams(); this.method = 'GET'; this.body = null; this.ret = false; this.one = false; }
+    select(cols = '*') { this.p.set('select', cols); if (this.method === 'POST') this.ret = true; return this; }
+    order(col, { ascending = true } = {}) { this.p.set('order', `${col}.${ascending ? 'asc' : 'desc'}`); return this; }
+    limit(n) { this.p.set('limit', String(n)); return this; }
+    eq(col, v) { this.p.append(col, `eq.${v}`); return this; }
+    gt(col, v) { this.p.append(col, `gt.${v}`); return this; }
+    gte(col, v) { this.p.append(col, `gte.${v}`); return this; }
+    insert(row) { this.method = 'POST'; this.body = JSON.stringify(row); return this; }
+    single() { this.one = true; return this; }
+    async run() {
+      const headers = { ...H };
+      if (this.method === 'POST') headers.Prefer = this.ret ? 'return=representation' : 'return=minimal';
+      if (this.one) headers.Accept = 'application/vnd.pgrst.object+json';
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      try {
+        const res = await fetch(`${url}/rest/v1/${this.t}?${this.p}`, { method: this.method, headers, body: this.body, signal: ctrl.signal });
+        const txt = await res.text();
+        let j = null; try { j = txt ? JSON.parse(txt) : null; } catch { /* réponse non JSON */ }
+        if (!res.ok) return { data: null, error: { code: j?.code || String(res.status), message: j?.message || res.statusText, status: res.status } };
+        return { data: j, error: null };
+      } catch (e) {
+        return { data: null, error: { code: 'network', message: String(e) } };
+      } finally { clearTimeout(timer); }
+    }
+    then(ok, ko) { return this.run().then(ok, ko); }
+  }
+  return { from: (table) => new Query(table) };
+}
+
 const Store = {
   backend: 'local',
   sb: null,
 
+  // Client REST maison (PostgREST) : remplace supabase-js chargé depuis esm.sh
+  // (≈ 1,5 s et une dizaine de modules en moins au démarrage, plus de dépendance à un CDN tiers).
   async init() {
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
-    try {
-      const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
-      this.sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      this.backend = 'supabase';
-    } catch (e) {
-      console.warn('[Supabase] indisponible, repli localStorage', e);
-    }
+    if (new URLSearchParams(location.search).has('local')) return; // ?local : mode hors Supabase (tests, démonstration)
+    this.sb = miniSupabase(SUPABASE_URL, SUPABASE_ANON_KEY);
+    this.backend = 'supabase';
   },
 
   // Fiches ajoutées par la communauté : kind = 'event' | 'walk'
@@ -696,7 +729,7 @@ const state = {
   pView: 'list',
   placesMap: null,
   // Restaurants
-  restos: [], restosStatus: 'idle', restosSrc: {}, restosErr: '',
+  restos: [], restosStatus: 'idle', restosFull: 'idle', feedStatus: 'idle', restosSrc: {}, restosErr: '',
   rType: 'all', rLevel: 'all', rAccess: 'all', alDate: null, avisSummary: {}, rFlags: new Set(), rCuisine: 'all', rQuery: '', rSort: 'access',
   rRadius: ls.get('rs:rRadius', 2), rCenter: null, rOrigin: null, rView: 'list', restosMap: null,
   map: null,
@@ -887,6 +920,14 @@ function renderBanner(extra = '') {
   }
 }
 
+// Agenda = fiches de la communauté (ville choisie) + événements OpenAgenda
+function composeEvents() {
+  const user = state.userItems
+    .filter((i) => i.kind === 'event' && norm(i.city) === norm(state.city))
+    .map((i) => ({ ...i, start: new Date(i.start), end: i.end ? new Date(i.end) : new Date(new Date(i.start).getTime() + 3 * 3600e3) }));
+  return [...user, ...(state.baseEvents || [])];
+}
+
 async function loadEvents() {
   const list = $('#events-list');
   list.setAttribute('aria-busy', 'true');
@@ -907,11 +948,8 @@ async function loadEvents() {
       base = norm(state.city) === norm('Angers') ? demoEvents() : [];
     }
   }
-  const user = state.userItems
-    .filter((i) => i.kind === 'event' && norm(i.city) === norm(state.city))
-    .map((i) => ({ ...i, start: new Date(i.start), end: i.end ? new Date(i.end) : new Date(new Date(i.start).getTime() + 3 * 3600e3) }));
-
-  state.events = [...user, ...base];
+  state.baseEvents = base;
+  state.events = composeEvents();
   const note = isDemoMode() && norm(state.city) !== norm('Angers') ? ' Les données de démo ne couvrent qu\'Angers.' : '';
   renderBanner(note);
   list.setAttribute('aria-busy', 'false');
@@ -928,7 +966,7 @@ async function setCity(city) {
   ls.set('rs:city', state.city);
   state.places = []; state.placesStatus = 'idle';
   state.trails = []; state.trailsStatus = 'idle';
-  state.restos = []; state.restosStatus = 'idle'; state.rCenter = null; state.rUrgent = false; urgentPrev = null; $('#r-urgent') && setUrgentUi(false); $('#r-near')?.setAttribute('aria-pressed', 'false');
+  state.restos = []; state.restosStatus = 'idle'; state.restosFull = 'idle'; state.rCenter = null; state.rUrgent = false; urgentPrev = null; $('#r-urgent') && setUrgentUi(false); $('#r-near')?.setAttribute('aria-pressed', 'false');
   if (!$('#panel-balades').hidden) loadTrails();
   if (!$('#panel-restos').hidden) loadRestos();
   if (state.sub === 'places') loadPlaces();
@@ -1459,23 +1497,40 @@ function bigVenuesQuery(places) {
 out center tags;`;
 }
 
-async function overpassFetch(query, timeoutMs = 20000) {
-  let lastErr;
-  // [Maintenance] le serveur qui a répondu en dernier est essayé d'abord : on n'attend plus
-  // à chaque visite le délai complet d'un miroir en panne avant de passer au suivant.
-  for (const url of overpassOrder(OVERPASS_URLS)) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctrl.signal });
-      if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-      const json = await res.json();
-      if (!Array.isArray(json?.elements)) throw new Error('Overpass : réponse invalide'); // remarque d'erreur / page HTML
-      overpassRemember(url);
-      return json;
-    } catch (err) { lastErr = err; } finally { clearTimeout(timer); }
-  }
-  throw lastErr;
+// Requêtes « en relais » : si un miroir n'a pas répondu après 6 s, le suivant est lancé en parallèle,
+// et la première réponse valide gagne (les autres sont annulées). Avant, un miroir en panne faisait
+// attendre tout le délai (20 à 35 s) avant d'essayer le suivant.
+const OVERPASS_HEDGE_MS = 6000;
+function overpassFetch(query, timeoutMs = 20000) {
+  const urls = overpassOrder(OVERPASS_URLS);
+  const ctrls = [];
+  return new Promise((resolve, reject) => {
+    let started = 0, failed = 0, done = false, lastErr = new Error('Overpass indisponible'), hedge;
+    const finish = () => { done = true; clearTimeout(hedge); ctrls.forEach((c) => c.abort()); };
+    const launch = () => {
+      if (done || started >= urls.length) return;
+      const url = urls[started++];
+      const ctrl = new AbortController(); ctrls.push(ctrl);
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: ctrl.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
+          const json = await res.json();
+          if (!Array.isArray(json?.elements)) throw new Error('Overpass : réponse invalide'); // remarque d'erreur / page HTML
+          if (done) return;
+          overpassRemember(url); finish(); resolve(json);
+        })
+        .catch((err) => {
+          if (done) return;
+          lastErr = err; failed++;
+          if (failed >= urls.length) { finish(); reject(lastErr); } else launch(); // échec franc : relais immédiat
+        })
+        .finally(() => clearTimeout(timer));
+      clearTimeout(hedge);
+      hedge = setTimeout(launch, OVERPASS_HEDGE_MS);
+    };
+    launch();
+  });
 }
 
 function mapOsm(el) {
@@ -2122,7 +2177,8 @@ async function loadRestoSnapshot(city, center, km) {
     const snap = await fetchJson(url);
     const T = { n: 'node', w: 'way', r: 'relation' };
     // rows : [type, id, amenity, nom, lat, lon, {tags utiles}]
-    const els = (snap.rows || []).map(([t, id, amenity, name, lat, lon, tags]) => ({ type: T[t] || 'node', id, lat, lon, tags: { ...tags, amenity, name } }));
+    // rows : [type, id, amenity, nom, lat, lon, {tags utiles, _ts = date de dernière modification OSM}]
+    const els = (snap.rows || []).map(([t, id, amenity, name, lat, lon, tags]) => ({ type: T[t] || 'node', id, lat, lon, timestamp: tags?._ts, tags: { ...tags, amenity, name } }));
     return osmRestosFrom(els).filter((r) => metres(center, r) <= km * 1000).map((r) => ({ ...r, osmSnap: snap.generated }));
   } catch { return []; }
 }
@@ -2133,11 +2189,12 @@ async function loadRestos(force = false) {
   const run = ++restoRun;
   const km = state.rRadius;
   state.restosStatus = 'loading';
+  state.restosFull = 'loading'; // « ok » seulement quand acceslibre et OSM ont répondu (liens partagés vers une fiche)
   state.restosSrc = { al: 'loading', osm: 'loading' };
   renderRestos();
   const center = state.rCenter || await cityCenter(state.city);
   if (run !== restoRun) return;
-  if (!center) { state.restosStatus = 'error'; state.restosErr = 'Ville introuvable'; renderRestos(); return; }
+  if (!center) { state.restosStatus = 'error'; state.restosFull = 'ok'; state.restosErr = 'Ville introuvable'; renderRestos(); return; }
   state.rOrigin = center;
   acceslibreExportDate().then((d) => { state.alDate = d; });
   // restos2 : format avec type d'accès et dates de source (le cache v1 n'a pas ces champs)
@@ -2145,7 +2202,7 @@ async function loadRestos(force = false) {
   const cached = await IDB.get(key).catch(() => null);
   if (run !== restoRun) return;
   if (!force && cached && Date.now() - cached.t < RESTO_CACHE_HOURS * 3600e3) {
-    state.restos = cached.items; state.restosStatus = 'ok'; state.restosSrc = cached.src; renderRestos(); return;
+    state.restos = cached.items; state.restosStatus = 'ok'; state.restosFull = 'ok'; state.restosSrc = cached.src; renderRestos(); return;
   }
   let al = [], osm = state.rCenter ? [] : await loadRestoSnapshot(state.city, center, km);
   if (run !== restoRun) return;
@@ -2164,6 +2221,7 @@ async function loadRestos(force = false) {
       .catch((e) => { console.warn('[Overpass restos]', e); state.restosSrc.osm = osm.length ? 'snapshot' : 'error'; }).finally(show),
   ]);
   if (run !== restoRun) return;
+  state.restosFull = 'ok';
   if (!state.restos.length && state.restosSrc.al === 'error' && state.restosSrc.osm === 'error') state.restosStatus = 'error';
   else if (state.restosSrc.al === 'ok' || state.restosSrc.osm === 'ok') {
     IDB.set(key, { t: Date.now(), items: state.restos, src: { ...state.restosSrc } }).catch(() => {});
@@ -3733,7 +3791,8 @@ function startOfDay(d = new Date()) { const x = new Date(d); x.setHours(0, 0, 0,
 function sfDay(sf) {
   const t = startOfDay();
   if (sf.when === 'tomorrow') { t.setDate(t.getDate() + 1); return t; }
-  if (sf.when === 'weekend') { t.setDate(t.getDate() + (6 - t.getDay() + 7) % 7); return t; } // samedi
+  // Week-end : samedi qui vient, ou aujourd'hui si on est samedi ou dimanche (même week-end que l'agenda)
+  if (sf.when === 'weekend') { if (t.getDay() !== 0) t.setDate(t.getDate() + (6 - t.getDay())); return t; }
   if (sf.when === 'date' && sf.date) return startOfDay(sf.date);
   return t;
 }
@@ -4265,10 +4324,10 @@ function route() {
   const [kind, ...rest] = h.split('/');
   const id = rest.join('/');
   // Une fiche s'ouvre par-dessus l'onglet courant (on reste sur « Proposer » si on vérifie une fiche)
-  if (kind === 'event' && id) { if (currentTab !== 'proposer') showTab('sorties'); openSheet(findItem(id)); return; }
+  if (kind === 'event' && id) { if (currentTab !== 'proposer') showTab('sorties'); openWhenReady(id, 'feedStatus', () => {}); return; }
   if (kind === 'walk' && id) { if (currentTab !== 'proposer') showTab('balades'); openWhenReady(id, 'trailsStatus', () => loadTrails()); return; }
   if (kind === 'place' && id) { if (currentTab !== 'proposer') { showTab('sorties'); setSub('places'); } openWhenReady(id, 'placesStatus', () => loadPlaces()); return; }
-  if (kind === 'resto' && id) { if (currentTab !== 'proposer') showTab('restos'); openWhenReady(id, 'restosStatus', () => loadRestos()); return; }
+  if (kind === 'resto' && id) { if (currentTab !== 'proposer') showTab('restos'); openWhenReady(id, 'restosFull', () => loadRestos()); return; }
   if (kind === 'listes') { showTab('restos'); openMyLists(); return; }
   if (kind === 'liste' && id) {
     const shared = parseSharedList(id);
@@ -4497,13 +4556,23 @@ async function init() {
     ? '🌍 Les fiches sont partagées avec toute la communauté.'
     : '📱 Les fiches sont enregistrées sur cet appareil (partage global possible via Supabase).';
 
-  [state.userItems, state.confirmations] = await Promise.all([Store.listItems(), Store.confirmations(), loadAvis()]);
+  // Démarrage en parallèle : l'agenda OpenAgenda n'attend plus les fiches de la communauté (Supabase),
+  // qui sont fusionnées dès leur arrivée. Avant, l'agenda partait seulement après Supabase (≈ 4 s).
+  state.feedStatus = 'loading';
+  if (!location.hash) history.replaceState(null, '', '#sorties');
+  route(); // l'onglet demandé s'affiche tout de suite
+  const community = Promise.all([Store.listItems(), Store.confirmations()])
+    .then(([items, conf]) => { state.userItems = items; state.confirmations = conf; })
+    .catch((e) => console.warn('[Supabase]', e));
+  const events = loadEvents();
+  community.then(() => {
+    if (state.baseEvents) { state.events = composeEvents(); renderEvents(); }
+    renderWalks(); renderPlaces(); renderRestos();
+  });
+  Promise.all([community, events]).finally(() => { state.feedStatus = 'ok'; });
+  loadAvis().then(() => renderRestos());
   Store.obstacles().then((o) => { state.obstacles = o; renderWalks(); }).catch(() => {});
   renderWalks();
-  await loadEvents();
-
-  if (!location.hash) history.replaceState(null, '', '#sorties');
-  route();
 }
 
 init();
