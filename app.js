@@ -35,8 +35,11 @@ const OPENAGENDA_AGENDA_UID = OPENAGENDA_AGENDA_UIDS[0];
 const OVERPASS_URLS = [
   'https://ovp.dresel.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  // [Maintenance 2026-12-20] VK Maps est listé sous maps.vk.com sur le wiki OSM (déc. 2026, même adresse que GPS PMR) ;
+  // l'ancien nom maps.mail.ru reste en tout dernier recours.
+  'https://maps.vk.com/osm/tools/overpass/api/interpreter',
   'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ];
 // Ordre d'essai : le dernier serveur qui a répondu passe en tête (mémorisé 6 h dans localStorage).
 const OVERPASS_GOOD_KEY = 'rs:overpassGood';
@@ -1109,7 +1112,8 @@ function renderWalks() {
    --------------------------------------------------------------------- */
 const TRAIL_CACHE_DAYS = 7;
 // [Maintenance] mêmes miroirs que l'annuaire ; VK Maps (maps.mail.ru, sans limite de requêtes) reste en tête pour les grosses requêtes
-const TRAIL_SERVERS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://ovp.dresel.systems/api/interpreter', 'https://overpass-api.de/api/interpreter'];
+// [Maintenance 2026-12-20] maps.mail.ru → maps.vk.com (nom actuel sur le wiki OSM) ; l'ancien nom reste en dernier secours
+const TRAIL_SERVERS = ['https://maps.vk.com/osm/tools/overpass/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://ovp.dresel.systems/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const PAVED = /^(asphalt|concrete|concrete:plates|concrete:lanes|paving_stones|paved|metal|rubber|tartan|wood)$/;
 const COMPACT = /^(compacted|fine_gravel)$/;
 const ROUGH = /^(gravel|unpaved|ground|dirt|earth|grass|sand|mud|pebblestone|rock|stone|sett|cobblestone|unhewn_cobblestone|woodchips|grass_paver|shells)$/;
