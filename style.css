@@ -482,6 +482,12 @@ main { outline: none; }
   body { min-height: 100vh; }
   .sheet-inner { max-height: 92vh; }
   .ask { max-height: calc(100vh - 32px); }
+  /* [Maintenance 2026-12-20] replis manquants : sans eux, ces fenêtres n'avaient plus de hauteur maximale sur iOS < 15.4 */
+  .fsheet-inner { max-height: 82vh; }
+  .lists-dlg .ask-inner { max-height: calc(100vh - 48px); }
+}
+@supports not (height: 100dvh) {
+  @media (min-width: 760px) { .sheet-inner { max-height: 90vh; } }
 }
 /* iPhone en paysage (viewport-fit=cover) : le contenu ne passe plus sous l'encoche / la Dynamic Island */
 .topbar { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
