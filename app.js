@@ -909,10 +909,13 @@ function renderEvents() {
 function renderBanner(extra = '') {
   const b = $('#source-banner');
   b.classList.toggle('warn', state.mode !== 'openagenda');
+  b.classList.toggle('banner-plain', state.mode === 'openagenda');
   if (state.mode === 'openagenda') {
-    b.innerHTML = OPENAGENDA_ONLY_DECLARED
-      ? `<span aria-hidden="true">📡</span><span>Événements <strong>OpenAgenda</strong> déclarés accessibles (handicap moteur) + fiches de la communauté.${extra}</span>`
-      : `<span aria-hidden="true">📡</span><span>Événements <strong>OpenAgenda</strong> + fiches de la communauté. Les badges « ♿ » indiquent si l'organisateur a déclaré l'accès fauteuil : vérifiez puis confirmez sur place !${extra}</span>`;
+    // Information de fond repliée sur une ligne : la liste des sorties remonte d'autant sur mobile
+    const open = b.querySelector('details')?.open ? ' open' : '';
+    b.innerHTML = `<details class="banner-fold"${open}><summary><span aria-hidden="true">📡</span> D'où viennent ces sorties ?</summary><p>${OPENAGENDA_ONLY_DECLARED
+      ? `Événements <strong>OpenAgenda</strong> déclarés accessibles (handicap moteur) + fiches de la communauté.${extra}`
+      : `Événements <strong>OpenAgenda</strong> + fiches de la communauté. Les badges « ♿ » indiquent si l'organisateur a déclaré l'accès fauteuil : vérifiez puis confirmez sur place.${extra}`}</p></details>`;
   } else if (state.mode === 'error') {
     b.innerHTML = `<span aria-hidden="true">⚠️</span><span>OpenAgenda ne répond pas : affichage des données de démonstration.${extra}</span>`;
   } else {
@@ -1409,9 +1412,27 @@ function tileLayer() {
 }
 const pinIcon = (txt, cls = '') => L.divIcon({ className: '', html: `<div class="pin ${cls}" aria-hidden="true">${txt}</div>`, iconSize: [38, 38], iconAnchor: [19, 19], popupAnchor: [0, -18] });
 
+/* Leaflet (≈ 150 Ko) n'est plus chargé à l'ouverture : seulement au premier affichage d'une carte */
+let leafletP = null;
+function ensureLeaflet() {
+  if (typeof L !== 'undefined') return Promise.resolve(true);
+  leafletP ||= new Promise((resolve) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'vendor/leaflet/leaflet.css';
+    document.head.append(css);
+    const js = document.createElement('script');
+    js.src = 'vendor/leaflet/leaflet.js';
+    js.onload = () => resolve(true);
+    js.onerror = () => { leafletP = null; resolve(false); };
+    document.head.append(js);
+  });
+  return leafletP;
+}
+
 let walksLayer;
-function renderWalksMap(list = filteredWalks()) {
-  if (typeof L === 'undefined') return;
+function renderWalksMap(list) {
+  if (typeof L === 'undefined') { ensureLeaflet().then((ok) => ok && renderWalksMap()); return; }
+  list ??= filteredWalks();
   if (!state.map) {
     state.map = L.map('walks-map', { zoomControl: true }).setView([47.468, -0.565], 13);
     tileLayer().addTo(state.map);
@@ -1816,8 +1837,9 @@ function renderPlaces() {
 }
 
 let placesLayer;
-function renderPlacesMap(list = filteredPlaces()) {
-  if (typeof L === 'undefined') return;
+function renderPlacesMap(list) {
+  if (typeof L === 'undefined') { ensureLeaflet().then((ok) => ok && renderPlacesMap()); return; }
+  list ??= filteredPlaces();
   if (!state.placesMap) {
     state.placesMap = L.map('places-map').setView([47.4712, -0.5518], 14);
     tileLayer().addTo(state.placesMap);
@@ -2423,8 +2445,9 @@ function fillCuisineSelect() {
 }
 
 let restosLayer;
-function renderRestosMap(list = filteredRestos()) {
-  if (typeof L === 'undefined') return;
+function renderRestosMap(list) {
+  if (typeof L === 'undefined') { ensureLeaflet().then((ok) => ok && renderRestosMap()); return; }
+  list ??= filteredRestos();
   const o = state.rOrigin || { lat: 47.4712, lon: -0.5518 };
   if (!state.restosMap) {
     state.restosMap = L.map('restos-map').setView([o.lat, o.lon], 15);
@@ -2906,7 +2929,6 @@ function restoSheet(r) {
 
     <section class="sheet-section" aria-labelledby="resto-h">
       <h3 id="resto-h">♿ Fiche Vérité PMR</h3>
-      <p class="resto-level badge ${lv.cls}"><span aria-hidden="true">${lv.ico}</span> ${lv.txt}</p>
       <dl class="truth">
         ${row('♿ Entrée en fauteuil', entryBadge)}
         ${a.notes?.length ? row('🚪 Détail de l\'entrée', esc(capitalize(a.notes.join(' · ')))) : ''}
@@ -3668,7 +3690,9 @@ async function setupWalkSheet(item) {
   state.walkData = null;
   showOfflineState(item);
   Store.obstacles().then((o) => { state.obstacles = o; if (currentItem?.id === item.id && $('#obstacles')) { $('#obstacles').innerHTML = obstaclesHtml(item); drawObstacleMarkers(item); } }).catch(() => {});
-  if (typeof L !== 'undefined' && $('#mini-map')) {
+  const dataP = walkData(item); // le tracé se télécharge pendant le chargement éventuel de Leaflet
+  dataP.catch(() => {}); // erreur traitée plus bas (évite un avertissement « promesse rejetée non gérée »)
+  if ($('#mini-map') && await ensureLeaflet() && currentItem?.id === item.id) {
     state.miniMap?.remove();
     state.miniMap = L.map('mini-map', { zoomControl: false, attributionControl: true, dragging: !L.Browser.mobile, scrollWheelZoom: false, keyboard: false })
       .setView([item.lat, item.lon], 14);
@@ -3686,7 +3710,7 @@ async function setupWalkSheet(item) {
     if ($('#trail-climb')?.textContent === '…') $('#trail-climb').textContent = '—';
   };
   try {
-    const data = await walkData(item);
+    const data = await dataP;
     if (currentItem?.id !== id) return;
     state.walkData = { id, ...data };
     if (state.miniMap && data.lines.length) {

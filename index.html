@@ -21,16 +21,15 @@
   <link rel="dns-prefetch" href="https://geo.api.gouv.fr">
   <link rel="dns-prefetch" href="https://tile.openstreetmap.org">
 
-  <!-- Leaflet 1.9.4 hébergé dans le dépôt (fonctionne hors-ligne via le service worker) -->
-  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=37">
+  <!-- Leaflet 1.9.4 (vendor/leaflet) est chargé à la demande par app.js, au premier affichage d'une carte -->
+  <link rel="stylesheet" href="style.css?v=38">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
 
   <!-- ============ EN-TÊTE ============ -->
   <header class="topbar">
-    <a class="brand" href="#sorties" aria-label="Roule et Sors, accueil">
+    <a class="brand" href="#sorties" aria-label="Roule &amp; Sors — accueil">
       <span class="brand-logo" aria-hidden="true">♿</span>
       <span class="brand-name">Roule <span class="amp">&amp;</span> Sors</span>
     </a>
@@ -132,10 +131,10 @@
 
       <!-- Annuaire Bars & salles (OpenStreetMap) -->
       <div id="places-view" hidden>
-        <div class="banner" role="note">
-          <span aria-hidden="true">🗺️</span>
-          <span>Bars, salles de concert, expos et théâtres d'après <strong>OpenStreetMap</strong>. L'accès fauteuil vient des contributeurs OSM : confirmez-le sur place avec ✅.</span>
-        </div>
+        <details class="banner banner-fold">
+          <summary><span aria-hidden="true">🗺️</span> D'où viennent ces lieux ?</summary>
+          <p>Bars, salles de concert, expos et théâtres d'après <strong>OpenStreetMap</strong>. L'accès fauteuil vient des contributeurs OSM : confirmez-le sur place avec ✅.</p>
+        </details>
         <div class="toolbar">
           <div class="segmented view-toggle" role="group" aria-label="Affichage des lieux">
             <button type="button" id="pview-list" aria-pressed="true">☰ Liste</button>
@@ -225,13 +224,13 @@
         <select id="r-radius" class="input-sm">
           <option value="1">1 km</option><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option>
         </select>
-        <button type="button" class="btn btn-ghost" id="r-near" aria-pressed="false">🎯 Centrer sur ma position</button>
-        <button type="button" class="btn btn-ghost" id="r-lists" aria-haspopup="dialog">📋 Mes listes</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="r-near" aria-pressed="false">🎯 Ma position</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="r-lists" aria-haspopup="dialog">📋 Mes listes</button>
       </div>
-      <div class="banner" role="note">
-        <span aria-hidden="true">🏛</span>
-        <span>Accessibilité d'après <strong>acceslibre</strong> (base nationale, data.gouv.fr : entrée, marches, porte, toilettes, parking) et <strong>OpenStreetMap</strong> (cuisine, horaires, terrasse). Partout en France. Confirmez sur place avec ✅.</span>
-      </div>
+      <details class="banner banner-fold">
+        <summary><span aria-hidden="true">🏛</span> D'où viennent ces infos ?</summary>
+        <p>Accessibilité d'après <strong>acceslibre</strong> (base nationale, data.gouv.fr : entrée, marches, porte, toilettes, parking) et <strong>OpenStreetMap</strong> (cuisine, horaires, terrasse). Partout en France. Confirmez sur place avec ✅.</p>
+      </details>
 
       <div class="filters" data-filters="restos">
         <label for="r-search" class="sr-only">Rechercher un restaurant</label>
@@ -655,7 +654,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="vendor/leaflet/leaflet.js" defer></script>
-  <script src="app.js?v=37" type="module"></script>
+  <script src="app.js?v=38" type="module"></script>
 </body>
 </html>
