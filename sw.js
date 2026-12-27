@@ -3,7 +3,7 @@
    - Tuiles OpenStreetMap : cache au fil de l'eau (limité)
    - APIs (OpenAgenda, acceslibre/data.gouv, Overpass, Supabase) : réseau uniquement
    Pensez à incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'rs-v38';
+const VERSION = 'rs-v39'; // [Maintenance 2026-12-27] miroir Overpass VK (maps.vk.com), replis 100vh iOS, avis terrain en 100dvh (reprise des maintenances du 13 et du 20/12)
 const SHELL = [
   './',
   './index.html',

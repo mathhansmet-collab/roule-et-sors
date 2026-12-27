@@ -482,6 +482,12 @@ main { outline: none; }
   body { min-height: 100vh; }
   .sheet-inner { max-height: 92vh; }
   .ask { max-height: calc(100vh - 32px); }
+  /* [Maintenance 2026-12-20] replis manquants : sans eux, ces fenêtres n'avaient plus de hauteur maximale sur iOS < 15.4 */
+  .fsheet-inner { max-height: 82vh; }
+  .lists-dlg .ask-inner { max-height: calc(100vh - 48px); }
+}
+@supports not (height: 100dvh) {
+  @media (min-width: 760px) { .sheet-inner { max-height: 90vh; } }
 }
 /* iPhone en paysage (viewport-fit=cover) : le contenu ne passe plus sous l'encoche / la Dynamic Island */
 .topbar { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
@@ -746,6 +752,8 @@ a, button, [role="tab"], label { -webkit-tap-highlight-color: transparent; touch
 /* ===================== Avis terrain « J'ai testé sur place » ===================== */
 .avis-dlg { width: min(520px, calc(100vw - 24px)); }
 .avis-dlg .ask-inner { text-align: left; max-height: calc(100vh - 48px); overflow-y: auto; }
+/* [Maintenance 2026-12-13] iOS Safari : 100vh inclut la barre d'outils, le bas de l'avis terrain (bouton Envoyer) passait dessous ; 100dvh = hauteur visible réelle (100vh reste le repli) */
+.avis-dlg .ask-inner { max-height: calc(100dvh - 48px); }
 .avis-dlg .ask-title { text-align: center; }
 .avis-dlg #avis-place { text-align: center; font-weight: 700; margin-top: -4px; }
 .yn { border: 0; padding: 0; margin: 14px 0 0; }
