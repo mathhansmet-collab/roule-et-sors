@@ -969,7 +969,7 @@ async function setCity(city) {
   ls.set('rs:city', state.city);
   state.places = []; state.placesStatus = 'idle';
   state.trails = []; state.trailsStatus = 'idle';
-  state.restos = []; state.restosStatus = 'idle'; state.restosFull = 'idle'; state.rCenter = null; state.rUrgent = false; urgentPrev = null; $('#r-urgent') && setUrgentUi(false); $('#r-near')?.setAttribute('aria-pressed', 'false');
+  state.restos = []; state.restosStatus = 'idle'; state.restosFull = 'idle'; state.rCenter = null; state.rUrgent = false; state.rAccuracy = null; urgentPrev = null; urgentLocating = false; $('#r-urgent') && setUrgentUi(false); $('#r-near')?.setAttribute('aria-pressed', 'false');
   if (!$('#panel-balades').hidden) loadTrails();
   if (!$('#panel-restos').hidden) loadRestos();
   if (state.sub === 'places') loadPlaces();
@@ -1133,6 +1133,8 @@ async function cityCenter(city) {
       if (n) pos = { lat: +n.lat, lon: +n.lon };
     } catch { /* hors ligne */ }
   }
+  // [Hors ligne] centre d'Angers connu d'avance : le repli « centre-ville » du mode « Autour de moi » marche même sans réseau
+  if (!pos && norm(city) === 'angers') return { lat: 47.4712, lon: -0.5518 };
   if (pos) ls.set(key, pos);
   return pos;
 }
@@ -2226,7 +2228,9 @@ async function loadRestos(force = false) {
   if (!force && cached && Date.now() - cached.t < RESTO_CACHE_HOURS * 3600e3) {
     state.restos = cached.items; state.restosStatus = 'ok'; state.restosFull = 'ok'; state.restosSrc = cached.src; renderRestos(); return;
   }
-  let al = [], osm = state.rCenter ? [] : await loadRestoSnapshot(state.city, center, km);
+  // [Hors ligne] l'instantané de la ville sert aussi en mode « ma position » (filtré par distance) : sans réseau,
+  // on a quand même les lieux connus autour de soi au lieu d'une liste vide.
+  let al = [], osm = await loadRestoSnapshot(state.city, center, km);
   if (run !== restoRun) return;
   const show = () => {
     if (run !== restoRun) return;
@@ -2234,6 +2238,7 @@ async function loadRestos(force = false) {
     if (!state.restos.length && cached?.items?.length) state.restos = cached.items; // hors ligne : ancienne liste
     state.restosStatus = state.restos.length || (state.restosSrc.al !== 'loading' && state.restosSrc.osm !== 'loading') ? 'ok' : 'loading';
     renderRestos();
+    urgentInterim(); // mode « Autour de moi » : annonce le plus proche sans attendre la source la plus lente
   };
   if (osm.length || cached?.items?.length) show();
   await Promise.allSettled([
@@ -2382,7 +2387,7 @@ function restoCard(r) {
     <div class="place-ico" style="--g1:${t.g[0]};--g2:${t.g[1]}" aria-hidden="true">${t.emoji}</div>
     <div class="card-body">
       <p class="card-cat">${esc(t.label)}${cuis ? ` · ${esc(cuis.replace(/^\S+\s/, ''))}` : ''}${d && !state.rCenter ? ` · ${fmtDist(d)}` : ''}${Favs.has(r.id) ? ' · ⭐' : ''}</p>
-      ${d && state.rCenter ? `<p class="card-eta">🧭 <strong>${esc(etaText(d))}</strong> · ${fmtDist(d)}</p>` : ''}
+      ${d && state.rCenter ? `<p class="card-eta">🧭 <strong>${esc(etaText(d))}</strong> · ${fmtDist(d)} à vol d'oiseau</p>` : ''}
       <h2 class="card-title">${esc(r.title)}</h2>
       ${r.address ? `<p class="card-meta">📍 ${esc(r.address)}</p>` : ''}
       ${entry ? `<p class="card-meta resto-entry">♿ ${esc(capitalize(entry))}</p>` : ''}
@@ -2416,7 +2421,7 @@ function renderRestos() {
   if (state.restosStatus === 'error' && !state.rFlags.has('fav')) {
     box.innerHTML = `<div class="empty"><b aria-hidden="true">📡</b>Impossible de charger les restaurants${state.restosErr ? ` (${esc(state.restosErr)})` : ''}.<br><button type="button" class="btn btn-ghost" id="restos-retry">Réessayer</button></div>`;
     $('#restos-count').textContent = '';
-    $('#restos-retry')?.addEventListener('click', () => loadRestos(true));
+    $('#restos-retry')?.addEventListener('click', () => loadRestos(true).then(() => urgentReport(false)));
     return;
   }
   fillCuisineSelect();
@@ -2488,6 +2493,11 @@ function etaText(m) {
 
 /* ---- Mode « Autour de moi » en 1 clic ---- */
 let urgentPrev = null; // filtres d'avant, restaurés à la sortie du mode
+let urgentLocating = false; // [Robustesse] une seule recherche de position à la fois (double appui, double-tap VoiceOver)
+let urgentMsgTimer = null;
+const URGENT_HELP = '♿ Accessible + 🚻 WC adapté, du plus proche au plus loin';
+const URGENT_REFRESH_MS = 2 * 60e3; // au retour dans l'appli, position rafraîchie si elle date de plus de 2 min
+const URGENT_MOVE_M = 150;          // … et liste recalculée si on a bougé de plus de 150 m
 function syncRestoFilterUi() {
   $$('.chip[data-rlevel]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.rlevel === state.rLevel)));
   $$('.chip[data-rflag]').forEach((c) => c.setAttribute('aria-pressed', String(state.rFlags.has(c.dataset.rflag))));
@@ -2496,51 +2506,130 @@ function syncRestoFilterUi() {
   $('#r-near').setAttribute('aria-pressed', String(Boolean(state.rCenter)));
   updateDock();
 }
-function setUrgentUi(on, msg = '') {
-  $('#r-urgent').setAttribute('aria-pressed', String(on));
-  $('#r-urgent').querySelector('strong').textContent = on ? 'Mode « Autour de moi » actif · quitter' : 'Autour de moi, maintenant';
+// [Accessibilité] la zone d'état reste toujours présente (jamais « hidden ») : VoiceOver/TalkBack n'annoncent pas
+// un message qui apparaît en même temps que sa zone. On la vide puis on la remplit un instant après pour forcer l'annonce.
+// Le libellé du bouton ne change plus (l'état actif est déjà annoncé par aria-pressed) : seule la ligne d'aide change.
+function setUrgentUi(on, msg = '', { fallback = false } = {}) {
+  const btn = $('#r-urgent');
+  btn.setAttribute('aria-pressed', String(on));
+  btn.setAttribute('aria-busy', String(urgentLocating));
+  $('#r-urgent-help').textContent = urgentLocating ? '📍 Recherche de votre position…'
+    : on ? 'Mode actif · appuyez pour quitter et retrouver vos filtres' : URGENT_HELP;
   const st = $('#r-urgent-status');
-  st.textContent = msg; st.hidden = !msg;
+  clearTimeout(urgentMsgTimer);
+  st.textContent = '';
+  if (msg) urgentMsgTimer = setTimeout(() => { st.textContent = msg; }, 60);
+  const fb = $('#r-urgent-city');
+  if (fb) {
+    fb.hidden = !fallback;
+    if (fallback) fb.textContent = `🏙️ Chercher autour du centre de ${state.city} à la place`;
+  }
+}
+function urgentDeniedText() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios) return '⚠️ Position refusée. Sur iPhone : Réglages › Confidentialité et sécurité › Service de localisation › Sites web Safari › « Lorsque l\'app est active ». Puis réappuyez sur le bouton.';
+  if (/Android/.test(navigator.userAgent)) return '⚠️ Position refusée. Dans Chrome : touchez l\'icône à gauche de l\'adresse › Autorisations › Position › Autoriser, puis réappuyez sur le bouton.';
+  return '⚠️ Position refusée : autorisez la localisation pour ce site dans les réglages du navigateur, puis réappuyez sur le bouton.';
+}
+// Position : d'abord précise (GPS), puis approximative (Wi-Fi / antennes, position récente acceptée) si le GPS ne répond pas
+// (parking souterrain, intérieur d'un bâtiment, mode économie d'énergie).
+function locateForUrgent() {
+  return new Promise((resolve, reject) => {
+    const geo = navigator.geolocation;
+    geo.getCurrentPosition(resolve, (err) => {
+      if (err.code === 1) return reject(err);
+      geo.getCurrentPosition(resolve, reject, { enableHighAccuracy: false, timeout: 8000, maximumAge: 10 * 60e3 });
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  });
+}
+function enterUrgent(center, accuracy) {
+  if (!state.rUrgent) urgentPrev = { rLevel: state.rLevel, rFlags: [...state.rFlags], rSort: state.rSort, rCenter: state.rCenter, rRadius: state.rRadius };
+  state.rUrgent = true;
+  state.rCenter = center; // null = centre de la ville (repli sans position)
+  state.rAccuracy = center ? accuracy : null;
+  state.rUrgentAt = Date.now();
+  state.rLevel = 'ok';
+  state.rFlags = new Set(['wc']);
+  state.rSort = 'dist';
+  syncRestoFilterUi();
+  setUrgentUi(true, center ? '🔎 Recherche des lieux accessibles avec WC adapté autour de vous…'
+    : `🔎 Recherche des lieux accessibles avec WC adapté autour du centre de ${state.city}…`);
+  loadRestos().then(() => urgentReport(true));
 }
 function restoUrgent() {
+  if (urgentLocating) return; // recherche de position déjà en cours : un 2e appui ne relance rien
   if (state.rUrgent) { // sortie : on remet les filtres d'avant
     state.rUrgent = false;
     if (urgentPrev) Object.assign(state, urgentPrev, { rFlags: new Set(urgentPrev.rFlags) });
-    urgentPrev = null;
+    urgentPrev = null; state.rAccuracy = null;
     syncRestoFilterUi(); setUrgentUi(false);
     loadRestos();
     return;
   }
-  if (!navigator.geolocation) return setUrgentUi(false, '⚠️ Géolocalisation indisponible sur cet appareil.');
+  if (!navigator.geolocation) return setUrgentUi(false, '⚠️ Géolocalisation indisponible sur cet appareil.', { fallback: true });
+  urgentLocating = true;
   setUrgentUi(false, '📍 Recherche de votre position…');
-  navigator.geolocation.getCurrentPosition((pos) => {
-    urgentPrev = { rLevel: state.rLevel, rFlags: [...state.rFlags], rSort: state.rSort, rCenter: state.rCenter, rRadius: state.rRadius };
-    state.rUrgent = true;
-    state.rCenter = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-    state.rLevel = 'ok';
-    state.rFlags = new Set(['wc']);
-    state.rSort = 'dist';
-    syncRestoFilterUi();
-    setUrgentUi(true, '🔎 Recherche des lieux accessibles avec WC adapté autour de vous…');
-    loadRestos().then(() => urgentReport(true));
-  }, (err) => setUrgentUi(false, err.code === 1
-    ? '⚠️ Position refusée : autorisez la localisation pour ce site dans les réglages du navigateur.'
-    : '⚠️ Position introuvable pour le moment. Réessayez dans un endroit plus dégagé.'),
-  { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+  locateForUrgent().then((pos) => {
+    urgentLocating = false;
+    enterUrgent({ lat: pos.coords.latitude, lon: pos.coords.longitude }, pos.coords.accuracy);
+  }, (err) => {
+    urgentLocating = false;
+    setUrgentUi(false, err.code === 1 ? urgentDeniedText()
+      : '⚠️ Position introuvable (GPS sans signal\u00a0?). Réessayez près d\'une fenêtre ou dehors, ou cherchez autour du centre-ville.', { fallback: true });
+  });
 }
-// Résumé vocalisé ; élargit une fois à 5 km si moins de 3 résultats
+function urgentFromCity() {
+  if (urgentLocating) return;
+  enterUrgent(null, null);
+}
+const plural = (n, s, p = `${s}s`) => (n > 1 ? p : s);
+// Message pendant le chargement : dès qu'une source a répondu, on annonce déjà le plus proche (réseau lent)
+function urgentInterim() {
+  if (!state.rUrgent || state.restosFull === 'ok') return;
+  const list = filteredRestos();
+  if (!list.length) return;
+  const first = list[0], d = restoDistance(first);
+  setUrgentUi(true, `⏳ Premier résultat : ${first.title}, à ${fmtDist(d)} à vol d'oiseau. Recherche encore en cours…`);
+}
+// Résumé vocalisé ; élargit une fois à 5 km si moins de 3 résultats (sauf si le réseau ne répond pas)
 function urgentReport(canWiden) {
   if (!state.rUrgent) return;
   const list = filteredRestos();
-  if (list.length < 3 && canWiden && state.rRadius < 5) {
+  const src = state.restosSrc || {};
+  const netDown = state.restosStatus === 'error' || (src.al === 'error' && src.osm !== 'ok');
+  if (!list.length && state.restosStatus === 'error') {
+    return setUrgentUi(true, '📡 Pas de connexion : impossible de charger les lieux ici. Les lieux déjà consultés restent disponibles. Reconnectez-vous puis touchez « Réessayer ».');
+  }
+  if (list.length < 3 && canWiden && state.rRadius < 5 && !netDown) {
     state.rRadius = 5; $('#r-radius').value = '5';
     setUrgentUi(true, `Peu de résultats tout près : recherche élargie à 5 km…`);
     loadRestos().then(() => urgentReport(false));
     return;
   }
-  if (!list.length) return setUrgentUi(true, '😕 Aucun lieu accessible avec WC adapté connu autour de vous. Essayez « ♿ + accès partiel » ou retirez « 🚻 WC adapté » dans les filtres.');
+  const notes = [];
+  if (src.al === 'error') notes.push(src.osm === 'ok' ? 'les données d\'accessibilité (Acceslibre) n\'ont pas pu être chargées : la liste est incomplète'
+    : 'réseau indisponible : résultats issus des données enregistrées, peut-être incomplets');
+  else if (src.osm === 'error' || src.osm === 'snapshot') notes.push('une partie des lieux (OpenStreetMap) n\'a pas pu être chargée');
+  if (state.rCenter && state.rAccuracy > 100) notes.push(`position approximative (± ${state.rAccuracy >= 1000 ? `${(state.rAccuracy / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(state.rAccuracy / 10) * 10} m`}) : distances indicatives`);
+  if (!state.rCenter) notes.push(`distances mesurées depuis le centre de ${state.city}`);
+  const tail = notes.length ? ` ⚠️ ${notes.map((n) => n[0].toUpperCase() + n.slice(1)).join('. ')}.` : '';
+  if (!list.length) return setUrgentUi(true, `😕 Aucun lieu accessible avec WC adapté connu dans ce rayon. Essayez « ♿ + accès partiel » ou retirez « 🚻 WC adapté » dans les filtres.${tail}`);
   const first = list[0], d = restoDistance(first);
-  setUrgentUi(true, `✅ ${list.length} lieu${list.length > 1 ? 'x' : ''} accessible${list.length > 1 ? 's' : ''} avec WC adapté. Le plus proche : ${first.title}, à ${fmtDist(d)} (${etaText(d)}).`);
+  setUrgentUi(true, `✅ ${list.length} ${plural(list.length, 'lieu', 'lieux')} ${plural(list.length, 'accessible')} avec WC adapté. Le plus proche : ${first.title}, à ${fmtDist(d)} à vol d'oiseau (${etaText(d)}, détours compris en estimation).${tail}`);
+}
+// Retour dans l'appli après un moment : position rafraîchie, liste recalculée si on a bougé
+function urgentResume() {
+  if (document.visibilityState !== 'visible' || !state.rUrgent || !state.rCenter || urgentLocating) return;
+  if (Date.now() - (state.rUrgentAt || 0) < URGENT_REFRESH_MS) return;
+  state.rUrgentAt = Date.now();
+  navigator.geolocation?.getCurrentPosition((pos) => {
+    if (!state.rUrgent || !state.rCenter) return;
+    const c = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+    if (metres(state.rCenter, c) < URGENT_MOVE_M) return;
+    state.rCenter = c; state.rAccuracy = pos.coords.accuracy;
+    setUrgentUi(true, '📍 Vous avez bougé : liste mise à jour autour de votre nouvelle position…');
+    loadRestos().then(() => urgentReport(false));
+  }, () => { /* on garde la dernière position connue */ }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 });
 }
 
 function restoNear() {
@@ -4452,6 +4541,8 @@ function bind() {
   $('#r-search').addEventListener('input', (e) => { clearTimeout(rTimer); rTimer = setTimeout(() => { state.rQuery = e.target.value; renderRestos(); }, 250); });
   $('#r-near').addEventListener('click', restoNear);
   $('#r-urgent').addEventListener('click', restoUrgent);
+  $('#r-urgent-city')?.addEventListener('click', urgentFromCity);
+  document.addEventListener('visibilitychange', urgentResume);
   setupLists();
   $('#r-profile').value = state.equip;
   $('#r-profile').addEventListener('change', (e) => { setEquip(e.target.value); renderWalks(); renderRestos(); if (state.rUrgent) urgentReport(false); });
