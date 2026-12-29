@@ -90,6 +90,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .skip-link:focus { top: 8px; }
 
+/* Au Tab, l'élément actif s'arrête entre l'en-tête et les barres du bas au lieu de passer dessous (WCAG 2.4.11) */
+html {
+  scroll-padding-top: calc(76px + env(safe-area-inset-top));
+  scroll-padding-bottom: calc(92px + env(safe-area-inset-bottom));
+}
+@media (max-width: 759px) {
+  html { scroll-padding-bottom: min(calc(166px + env(safe-area-inset-bottom)), 35vh); }
+}
+
 /* Focus très visible (WCAG 2.4.7 / 2.4.11) */
 :focus-visible {
   outline: 3px solid var(--accent);

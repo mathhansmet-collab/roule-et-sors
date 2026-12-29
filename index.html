@@ -22,10 +22,11 @@
   <link rel="dns-prefetch" href="https://tile.openstreetmap.org">
 
   <!-- Leaflet 1.9.4 (vendor/leaflet) est chargé à la demande par app.js, au premier affichage d'une carte -->
-  <link rel="stylesheet" href="style.css?v=38">
+  <link rel="stylesheet" href="style.css?v=40">
 </head>
 <body>
   <a class="skip-link" href="#main">Aller au contenu</a>
+  <a class="skip-link" href="#tabs">Aller aux onglets</a>
 
   <!-- ============ EN-TÊTE ============ -->
   <header class="topbar">
@@ -476,7 +477,7 @@
     </div>
   </dialog>
 
-  <nav class="tabbar" aria-label="Navigation principale">
+  <nav class="tabbar" id="tabs" aria-label="Navigation principale">
     <div role="tablist" aria-label="Sections">
       <button role="tab" id="tab-sorties" aria-controls="panel-sorties" aria-selected="true" data-tab="sorties">
         <span class="tab-ico" aria-hidden="true">🎉</span><span>Sorties</span>
@@ -655,6 +656,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=38" type="module"></script>
+  <script src="app.js?v=40" type="module"></script>
 </body>
 </html>

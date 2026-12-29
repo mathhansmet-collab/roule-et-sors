@@ -167,6 +167,32 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
+/* [Accessibilité clavier] Remplace le contenu d'une liste de cartes sans perdre la place de l'utilisateur :
+   l'agenda, les lieux et les avis arrivent en plusieurs fois et redessinent la liste. Sans cela, la carte active
+   disparaît du DOM, le focus retombe en haut de la page et il faut refaire tout le chemin au Tab. */
+function setListHtml(box, html) {
+  const active = box.contains(document.activeElement) ? document.activeElement : null;
+  const card = active?.closest('.place-wrap')?.querySelector('a.card') || active;
+  const href = card?.getAttribute('href');
+  box.innerHTML = html;
+  if (href) cardByHref(href, box)?.focus({ preventScroll: true });
+}
+const cardByHref = (href, root = $('#main')) => [...root.querySelectorAll('a[href^="#"]')]
+  .find((a) => a.getAttribute('href') === href && a.offsetParent) || null;
+
+// À la fermeture d'une fiche : retour sur la carte d'origine, même redessinée ; à défaut (carte retirée par un filtre), sur le compteur
+function restoreCardFocus(el) {
+  if (!el) return;
+  if (el.isConnected) { el.focus?.(); return; }
+  const card = cardByHref(el.getAttribute?.('href') || '');
+  if (card) { card.focus(); return; }
+  const count = $$('#main .count').find((c) => c.offsetParent);
+  if (!count) return;
+  count.tabIndex = -1;
+  count.addEventListener('blur', () => count.removeAttribute('tabindex'), { once: true });
+  count.focus();
+}
+
 function uuid() {
   return crypto.randomUUID ? crypto.randomUUID()
     : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
@@ -897,9 +923,9 @@ function eventCard(e) {
 
 function renderEvents() {
   const list = filteredEvents();
-  $('#events-list').innerHTML = list.length
+  setListHtml($('#events-list'), list.length
     ? list.map(eventCard).join('')
-    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucune sortie ne correspond.<br>Essayez d'enlever un filtre ou de proposer un événement dans l'onglet « Proposer ».</div>`;
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucune sortie ne correspond.<br>Essayez d'enlever un filtre ou de proposer un événement dans l'onglet « Proposer ».</div>`);
   const pl = list.length > 1 ? 's' : '';
   $('#events-count').textContent = state.mode === 'openagenda' && !OPENAGENDA_ONLY_DECLARED
     ? `${list.length} sortie${pl} · ${list.filter((e) => eventAccessible(e) || e.source !== 'openagenda').length} avec accès fauteuil (déclaré, lieu accessible ou vérifié)`
@@ -1011,7 +1037,7 @@ function setupCityAutocomplete() {
     if (e.key === 'ArrowDown') { e.preventDefault(); mark((active + 1) % items.length); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); mark((active - 1 + items.length) % items.length); }
     else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(items[active]); }
-    else if (e.key === 'Escape') close();
+    else if (e.key === 'Escape') { e.preventDefault(); close(); } // ferme les suggestions sans effacer la saisie
   });
   box.addEventListener('mousedown', (e) => { const li = e.target.closest('[data-i]'); if (li) { e.preventDefault(); choose(items[+li.dataset.i]); } });
   input.addEventListener('blur', () => setTimeout(close, 150));
@@ -1829,9 +1855,9 @@ function renderPlaces() {
   const shown = list.slice(0, 150);
   const ps = placeStyles(shown);
   const nights = nightsOn(state.pDay);
-  box.innerHTML = list.length
+  setListHtml(box, list.length
     ? shown.map((p) => placeCard(p, ps.get(p.id), nights)).join('')
-    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.${state.pNight ? `<br>Aucune soirée annoncée dans l'agenda ${dayLabel(state.pDay)} : essayez un autre jour.` : ''}${state.pStyles.size ? '<br>Le style n\'est connu que pour une partie des lieux : essayez un autre style ou « Tous styles ».' : ''}</div>`;
+    : `<div class="empty"><b aria-hidden="true">🔍</b>Aucun lieu pour ces filtres.${state.pNight ? `<br>Aucune soirée annoncée dans l'agenda ${dayLabel(state.pDay)} : essayez un autre jour.` : ''}${state.pStyles.size ? '<br>Le style n\'est connu que pour une partie des lieux : essayez un autre style ou « Tous styles ».' : ''}</div>`);
   const acc = list.filter((p) => p.wheelchair === 'yes').length;
   const nightCount = list.filter((p) => nights.has(p.id)).length;
   $('#places-count').textContent = `${list.length} lieu${list.length > 1 ? 'x' : ''} · 🎶 ${nightCount} avec une soirée ${dayLabel(state.pDay)} · ${acc} déclaré${acc > 1 ? 's' : ''} accessible${acc > 1 ? 's' : ''} en fauteuil${list.length > shown.length ? ` · ${shown.length} affichés, affinez avec les filtres` : ''}`;
@@ -3910,7 +3936,7 @@ function sfDay(sf) {
   return t;
 }
 
-function applySortiesFilters() {
+function applySortiesFilters({ keepDate = false } = {}) {
   const sf = state.sf;
   const f = new Set();
   if (sf.when === 'tonight') f.add('tonight');
@@ -3924,12 +3950,12 @@ function applySortiesFilters() {
   state.pDay = sfDay(sf);
   state.pNight = sf.when !== 'all';
   state.pAccess = sf.access; state.pVerified = sf.verified; state.pFav = sf.fav;
-  syncSortiesUi();
+  syncSortiesUi({ keepDate });
   renderEvents(); renderPlaces();
   updateDock();
 }
 
-function syncSortiesUi() {
+function syncSortiesUi({ keepDate = false } = {}) {
   const sf = state.sf;
   const press = (sel, on) => $$(sel).forEach((b) => b.setAttribute('aria-pressed', String(on(b))));
   press('[data-sf]', (b) => (b.dataset.sf === 'tonight' ? sf.when === 'tonight' : Boolean(sf[b.dataset.sf])));
@@ -3937,7 +3963,7 @@ function syncSortiesUi() {
   press('.chip[data-style]', (b) => (b.dataset.style === 'all' ? !state.styles.size : state.styles.has(b.dataset.style)));
   press('.chip[data-pcat]', (b) => b.dataset.pcat === state.pcat);
   const d = state.pDay;
-  $('#sf-date').value = sf.when === 'date' ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
+  if (!keepDate) $('#sf-date').value = sf.when === 'date' ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
   updateMoreCount();
 }
 
@@ -3966,10 +3992,20 @@ function setupSortiesFilters() {
   }));
   $$('[data-when]').forEach((b) => b.addEventListener('click', () => { sf.when = b.dataset.when; applySortiesFilters(); }));
   $('#sf-date').min = new Date().toISOString().slice(0, 10);
+  // [Accessibilité clavier] « change » part à chaque chiffre tapé (année « 2 », « 20 », « 202 »…) : on attend une date
+  // complète et on ne réécrit pas le champ pendant la saisie, sinon la date est impossible à taper au clavier.
   $('#sf-date').addEventListener('change', (e) => {
-    const [y, m, d] = e.target.value.split('-').map(Number);
-    if (y) { sf.when = 'date'; sf.date = new Date(y, m - 1, d); } else sf.when = 'all';
-    applySortiesFilters();
+    const { value, validity } = e.target;
+    if (validity.badInput || validity.rangeUnderflow) return; // saisie en cours
+    const [y, m, d] = value.split('-').map(Number);
+    if (y) { sf.when = 'date'; sf.date = new Date(y, m - 1, d); } else if (sf.when === 'date') sf.when = 'all';
+    applySortiesFilters({ keepDate: true });
+  });
+  $('#sf-date').addEventListener('blur', (e) => {
+    const { badInput, rangeUnderflow } = e.target.validity;
+    if (!badInput && !rangeUnderflow) return;
+    toast(rangeUnderflow ? 'Date déjà passée : choisissez une date à partir d\'aujourd\'hui' : 'Date incomplète : saisissez le jour, le mois et l\'année');
+    syncSortiesUi(); // le champ réaffiche le filtre réellement appliqué
   });
   $$('.chip[data-style]').forEach((b) => b.addEventListener('click', () => {
     const id = b.dataset.style;
@@ -4494,6 +4530,12 @@ function bind() {
     toast(`Thème ${THEMES[(i + 1) % THEMES.length].label}`);
   });
 
+  // Liens d'évitement : déplacent le focus sans toucher à l'adresse (#main faisait perdre l'onglet au rechargement)
+  $$('.skip-link').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    (a.hash === '#main' ? $('#main') : $('[role="tab"][aria-selected="true"]')).focus();
+  }));
+
   // Onglets : clic + flèches clavier (pattern ARIA Tabs)
   $$('[role="tab"]').forEach((tab, i, all) => {
     tab.addEventListener('click', () => { location.hash = `#${tab.dataset.tab}`; });
@@ -4589,13 +4631,15 @@ function bind() {
     if (/^#(event|walk|place)\//.test(location.hash)) {
       if (sheetFromLink) { sheetFromLink = false; history.back(); } else history.replaceState(null, '', `#${currentTab}`);
     }
-    lastFocus?.focus?.();
+    restoreCardFocus(lastFocus);
   });
   // Modale « lancer l'itinéraire dans GPS PMR ? »
   const ask = $('#gps-ask');
   $('#gps-ask-yes').addEventListener('click', gpsAskYes);
   $('#gps-ask-no').addEventListener('click', gpsAskNo);
   ask.addEventListener('click', (e) => { if (e.target === ask) gpsAskNo(); }); // clic sur le fond = « Non »
+  // Échap ne ferme que cette question : Chrome peut sinon regrouper les deux fenêtres et fermer aussi la fiche
+  ask.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); gpsAskNo(); } });
   ask.addEventListener('close', () => { if ($('#sheet').open) $('#sheet-title')?.focus(); }); // Échap = « Non »
   $('#sheet-content').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
